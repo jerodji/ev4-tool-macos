@@ -7,14 +7,34 @@ enum OutputMode: String, CaseIterable {
 }
 
 enum Paths {
-    static var root: URL { Bundle.main.bundleURL.deletingLastPathComponent() }
+    static var root: URL {
+        #if EV4_STANDALONE_CLI
+        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        return executable.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        #else
+        return Bundle.main.bundleURL.deletingLastPathComponent()
+        #endif
+    }
+
     static var output: URL { root.appendingPathComponent("输出", isDirectory: true) }
+
     static func helper(_ name: String) throws -> URL {
+        #if EV4_STANDALONE_CLI
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        for directory in path.split(separator: ":") where directory.hasPrefix("/") {
+            let candidate = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent(name)
+            if FileManager.default.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        throw ToolError("在 PATH 中找不到 \(name)，请安装 Homebrew 版 FFmpeg 并检查终端的 PATH。")
+        #else
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/" + name)
         guard FileManager.default.isExecutableFile(atPath: url.path) else {
             throw ToolError("应用内缺少 \(name)，请使用完整的应用包。")
         }
         return url
+        #endif
     }
 }
 

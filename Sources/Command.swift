@@ -2,24 +2,30 @@ import Foundation
 import Darwin
 
 enum Command {
+    #if EV4_STANDALONE_CLI
+    private static let invocation = "./.build/decrypt"
+    #else
+    private static let invocation = "./decrypt"
+    #endif
+
     static let usage = """
     EV4 转换器 · macOS
 
-    ./decrypt [选项] 路径 [更多路径 …]
+    \(invocation) [选项] 路径 [更多路径 …]
 
     可直接将 .ev4 文件或文件夹拖进终端，文件夹会递归扫描。
     默认生成兼容 MP4，保留源文件。遇到同名文件自动加编号。
 
-      -o, --output 目录       指定保存位置，默认是程序旁的「输出」
+      -o, --output 目录       指定保存位置，默认是项目目录下的「输出」
           --original          保留原始容器及编码，如 WMV
           --info, --viewMeta  仅读取版本、类型、尺寸、时长和大小
       -h, --help              查看帮助
           --                  后续参数均作为路径处理
 
     示例
-      ./decrypt "/路径/第一讲.ev4"
-      ./decrypt "/路径/课程文件夹"
-      ./decrypt --original -o "./原格式" "/路径/第一讲.ev4"
+      \(invocation) "/路径/第一讲.ev4"
+      \(invocation) "/路径/课程文件夹"
+      \(invocation) --original -o "./原格式" "/路径/第一讲.ev4"
 
     请仅处理你有权转换的本地文件。
     """

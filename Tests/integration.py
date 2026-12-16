@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import struct
 import subprocess
@@ -13,10 +14,20 @@ import tempfile
 import time
 
 root = Path(__file__).resolve().parent.parent
-cli = root / "decrypt"
-helpers = root / "EV4 转换器.app" / "Contents" / "Helpers"
-ffmpeg = helpers / "ffmpeg"
-ffprobe = helpers / "ffprobe"
+standalone = sys.argv[1:] == ["--standalone"]
+if standalone:
+    cli = root / ".build" / "decrypt"
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        sys.exit("请先安装 FFmpeg 并将 ffmpeg、ffprobe 加入 PATH。")
+    cli_env = os.environ.copy()
+else:
+    cli = root / "decrypt"
+    helpers = root / "EV4 转换器.app" / "Contents" / "Helpers"
+    ffmpeg = helpers / "ffmpeg"
+    ffprobe = helpers / "ffprobe"
+    cli_env = {**os.environ, "PATH": "/usr/bin:/bin"}
 encrypt = ctypes.CDLL("/usr/lib/libSystem.B.dylib").CCCrypt
 
 def ecb(data, key):
@@ -89,7 +100,7 @@ def fixture(media, kind=4, version=102):
 
 def command(*args, status=0):
     result = subprocess.run([cli, *args], text=True, capture_output=True,
-                            env={"PATH": "/usr/bin:/bin", "HOME": str(root)}, timeout=45)
+                            env=cli_env, timeout=45)
     assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
     return result.stdout
 
@@ -166,7 +177,8 @@ def check(tmp):
     cancel = tmp / "中止测试.ev4"
     cancel.write_bytes(fixture(write_video(tmp / "long.wmv", seconds=90, legacy=True)))
     before = digest(cancel)
-    proc = subprocess.Popen([cli, "-o", out, cancel], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    proc = subprocess.Popen([cli, "-o", out, cancel], env=cli_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         end = time.monotonic() + 15
         while not list(out.glob(".ev4-*/converted.mp4")) and proc.poll() is None and time.monotonic() < end:
@@ -182,7 +194,7 @@ def check(tmp):
     assert not list(out.glob(".ev4-*")) and not (out / "中止测试.mp4").exists()
     assert digest(cancel) == before
     print("通过  转码中停止、取消后清理、源文件校验")
-    if len(sys.argv) == 2:
+    if not standalone and len(sys.argv) == 2:
         subprocess.run([sys.argv[1], old, broken, out], check=True, timeout=30)
 
 if __name__ == "__main__":

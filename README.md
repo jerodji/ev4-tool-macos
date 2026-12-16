@@ -2,13 +2,14 @@
 
 ev4 视频转换为 mp4 的工具, 适用于macos.
 
-从 GitHub 克隆后，按[从源码构建](#从源码构建)生成可双击运行的应用包。
+- [方式一 构建并使用 App](#方式一-构建并使用-app)。在访达中打开应用，拖入文件或文件夹。
+- [方式二 使用独立命令行工具](#方式二-使用独立命令行工具)。在终端中转换，适合批量处理或写脚本。
 
 双击 **EV4 转换器.app**，把本地 `.ev4` 文件或整个文件夹拖进窗口，点 **开始转换**。结果默认放在应用旁的 **输出** 文件夹。点击 **打开输出目录** 或完成项右侧的放大镜，即可在访达中找到结果。
 
 这份应用面向当前 Apple 芯片 Mac（arm64）构建，内含 FFmpeg、FFprobe 和所需的媒体库。直接运行无需安装 Python、Homebrew、Wine 或 Windows 环境。所有处理均在本机进行。请仅处理你有权转换的文件。
 
-## 从源码构建
+## 方式一 构建并使用 App
 
 ### 系统和版本要求
 
@@ -16,7 +17,7 @@ ev4 视频转换为 mp4 的工具, 适用于macos.
 | --- | --- |
 | 芯片 | Apple 芯片（M 系列，`arm64`）。请使用原生终端。运行 `uname -m` 应输出 `arm64`。 |
 | macOS | 建议使用 **macOS 26 或更新版本**。下文流程在 **macOS 27.2.1** 验证。 |
-| Swift 工具链 | 安装完整的 **Xcode**。验证版本为 **Xcode 27.3（Swift 6.4.4）**。脚本使用 Swift 5 语言模式。 |
+| Swift 工具链 | 已验证完整 Xcode **27.3（Swift 6.4.4）**，也验证了独立 Command Line Tools **27.2（Swift 6.4.2）** 搭配 **macOS 26.5 SDK**。脚本使用 Swift 5 语言模式。 |
 | Python | **Python 3**。验证版本为 **3.14.5**。 |
 | FFmpeg / FFprobe | 安装 Homebrew 的 `ffmpeg`，它同时提供两条命令。验证版本为 **9.0.2**。脚本会把它们和依赖库一起复制进应用包。 |
 
@@ -24,7 +25,7 @@ Swift 主程序的部署目标是 macOS 14.0。完整应用的最低运行版本
 
 ### 1. 安装构建工具
 
-安装完整的 Xcode，首次打开时按提示完成初始化。选择与自己的 macOS 兼容的 Xcode 版本。可查阅 [Apple 的 Xcode 下载和系统要求](https://developer.apple.com/support/xcode/)。
+使用完整 Xcode 构建时，首次打开 Xcode 并按提示完成初始化。选择与自己的 macOS 兼容的版本。可查阅 [Apple 的 Xcode 下载和系统要求](https://developer.apple.com/support/xcode/)。
 
 在准备构建的终端里执行以下命令，让当前会话使用 Xcode 提供的 Swift 工具链。如果 Xcode 安装在其他位置，修改路径后再执行。
 
@@ -34,7 +35,13 @@ xcodebuild -version
 xcrun --find swiftc
 ```
 
-`xcrun --find swiftc` 应输出 Xcode 内的编译器路径。如果编译时报 `SwiftUIMacros` 找不到，先确认当前终端已设置上面的 `DEVELOPER_DIR`。本机的独立 Command Line Tools 缺少此项目需要的 SwiftUI 宏插件。
+如果只安装了独立 Command Line Tools，且本机已有 `MacOSX26.5.sdk`，可改用下面这组设置。我在本机验证了这套组合能生成 App。独立工具默认选用 macOS 27.2 SDK 时，图形界面的编译会报 `SwiftUIMacros` 缺失。
+
+```sh
+export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
+export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX26.5.sdk"
+xcrun --show-sdk-path
+```
 
 如果还没有 Homebrew，先按 [Homebrew 官方安装说明](https://brew.sh/) 安装，并执行安装程序显示的 Shell 环境设置。随后安装 Python 和媒体工具。
 
@@ -53,7 +60,7 @@ command -v ffmpeg ffprobe
 ffmpeg -version | head -n 1
 ```
 
-### 2. 克隆并构建
+### 从源码构建
 
 ```sh
 git clone https://github.com/jerodji/ev4-tool-macos.git
@@ -63,7 +70,7 @@ cd ev4-tool-macos
 
 构建成功后，终端会打印「已构建」，仓库根目录会生成 **EV4 转换器.app** 和 **输出/**。构建脚本会完成本地签名。日常使用可直接打开生成的应用，运行时所需的媒体工具已经打包。
 
-### 3. 验证并打开
+### 验证并打开
 
 ```sh
 codesign --verify --deep --strict "EV4 转换器.app"
@@ -73,7 +80,7 @@ open "EV4 转换器.app"
 
 签名校验成功时通常没有输出。`./decrypt --help` 应显示中文命令行帮助。也可以在访达中双击 **EV4 转换器.app**。转换结果默认保存到同级的 **输出/** 目录。
 
-## 使用方法
+### 在 App 中转换
 
 1. 点击 **选择文件或文件夹**（⌘O），或直接拖放。可以多选。添加文件夹时会递归查找 `.ev4` 和 `.EV4`，跳过隐藏项、应用包及目录内的符号链接。
 2. 默认选中 **兼容 MP4**。如果只想取出原始媒体，可改选 **保留原格式**。
@@ -92,17 +99,41 @@ open "EV4 转换器.app"
 - 正常停止或失败时，自动清理当前文件的临时数据，已完成结果保留。清空列表不会删除磁盘文件。
 - 转码阶段会同时存放原始视频和 MP4，请预留足够空间。强制退出或断电后，输出目录可能留下以 `.ev4-` 开头的临时文件夹。
 
-## 命令行
+## 方式二 使用独立命令行工具
 
-在终端进入 `ev4-tool-macos` 目录。可以先输入 `./decrypt `，再把文件或文件夹拖进终端补全路径。
+这条路径直接编译 Swift 命令行程序，无需生成 `.app`。在 Apple 芯片 Mac 上，构建只需要 Swift 命令行工具。转换时使用 `PATH` 中的 `ffmpeg` 和 `ffprobe`。已在 **macOS 27.2.1** 上使用独立 Command Line Tools **27.2（Swift 6.4.2）** 的默认 SDK 和 FFmpeg **9.0.2** 验证。Python 仅用于运行测试。
+
+### 安装并构建 CLI
+
+如果尚未安装 Apple 工具链，运行 `xcode-select --install`，按系统提示完成安装。已安装 Xcode 或独立 Command Line Tools 的读者可跳过这一步。安装 [Homebrew](https://brew.sh/) 后，在终端运行下列命令。已经克隆仓库的读者可跳过 `git clone`。
 
 ```sh
-./decrypt --help
-./decrypt "/路径/视频 01.ev4"
-./decrypt "/路径/课程文件夹" "/路径/另一段.ev4"
-./decrypt --info "/路径/视频 01.ev4"
-./decrypt --original -o "./输出/原格式" "/路径/视频 01.ev4"
+brew install ffmpeg
+git clone https://github.com/jerodji/ev4-tool-macos.git
+cd ev4-tool-macos
+./Scripts/build-cli.sh
+./.build/decrypt --help
 ```
+
+看到中文命令行帮助后，即可开始转换。如果找不到 `ffmpeg` 或 `ffprobe`，先运行 `command -v ffmpeg ffprobe` 检查当前终端的 `PATH`。
+
+### 转换示例
+
+```sh
+# 转换单个文件，默认保存到仓库内的「输出」目录
+./.build/decrypt "/路径/视频 01.ev4"
+
+# 递归处理文件夹，并指定保存位置
+./.build/decrypt -o "./输出/课程" "/路径/课程文件夹"
+
+# 仅读取文件信息
+./.build/decrypt --info "/路径/视频 01.ev4"
+
+# 保留原始封装及编码，例如 WMV
+./.build/decrypt --original -o "./输出/原格式" "/路径/视频 01.ev4"
+```
+
+在终端中输入命令和一个空格后，也可以把文件或文件夹拖进终端来补全路径。已按方式一构建 App 的读者仍可使用原来的 `./decrypt`，它会调用 App 内的命令行入口。
 
 `--info` 和 `--viewMeta` 只读文件元数据。尺寸和时长取自 EV4 描述字段，可能被取整。转换完成后的摘要来自实际媒体流。`-o` 和 `--output` 指定目录。按 Control-C 可停止批处理。文件名以短横线开头时，在路径前加 `--`。
 
@@ -133,4 +164,4 @@ open "EV4 转换器.app"
 ./Tests/run.sh "/路径/已转换的视频.mp4"
 ```
 
-测试会在当前目录内临时生成短片并自动清理。最后一条命令会额外使用 AVFoundation 检查你指定的视频。
+测试会在当前目录内临时生成短片并自动清理。传入路径时会额外使用 AVFoundation 检查指定视频。构建独立命令行工具后，可执行 `python3 -B Tests/integration.py --standalone` 验证其转换功能。
