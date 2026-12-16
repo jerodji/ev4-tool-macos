@@ -1,0 +1,10 @@
+/输出/
+/*.app/
+.DS_Store
+/.build/
+/.build-*/
+/.checks-*/
+/.test-*/
+/.work/
+__pycache__/
+*.py[cod]

@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Offline integration tests with tiny, generated audio/video and artificial EV4 records."""
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+root = Path(__file__).resolve().parent.parent
+cli = root / "decrypt"
+helpers = root / "EV4 转换器.app" / "Contents" / "Helpers"
+ffmpeg = helpers / "ffmpeg"
+ffprobe = helpers / "ffprobe"
+encrypt = ctypes.CDLL("/usr/lib/libSystem.B.dylib").CCCrypt
+
+def ecb(data, key):
+    assert len(key) == 16 and len(data) % 16 == 0
+    buffer = ctypes.create_string_buffer(len(data) + 16)
+    length = ctypes.c_size_t()
+    assert encrypt(0, 0, 2, key, len(key), None, data, len(data), buffer, len(buffer),
+                   ctypes.byref(length)) == 0
+    return buffer.raw[:length.value]
+
+def fit(text, version):
+    data = text.encode("utf-8")
+    if version == 100:
+        return (data * 16)[:16]
+    padding = bytearray()
+    x = len(data)
+    while len(data) + len(padding) < 16:
+        x = 33 + (sum(data) + x) % 94
+        padding.append(x)
+    return (data + padding)[:16]
+
+def number(text):
+    h = 0
+    for c in text:
+        h = ((h << 4) + ord(c)) & 0xffffffff
+        g = h & 0xf0000000
+        h = (h ^ (g >> 24)) & ~g
+    return h
+
+def wrap_block(data, kind, text, version):
+    if kind == 4:
+        n = len(data) // 16 * 16
+        return ecb(data[:n], fit(text, version)) + bytes(c ^ 54 for c in data[n:])
+    h = number(text)
+    if kind == 1:
+        masks = [h % 250 + 2]
+    elif kind == 2:
+        start = ((h & 255) + (h >> 24) + ((h >> 16) & 255) + ((h >> 8) & 65535)) % 245
+        masks = list(range(start, start + 8))
+    else:
+        masks = [(h >> 24) & 255, (h >> 16) & 255, (h >> 8) & 65535, (h + 2) & 255]
+        avg = sum(masks) // 4
+        for i, word in enumerate(masks):
+            if not word:
+                masks[i] = (1 + (masks[i-1] if i else 0) + avg) % 256
+    output = bytearray()
+    for i, b in enumerate(data):
+        idx = i % len(masks)
+        k = masks[idx]
+        c = ((b ^ k) + k) & 255
+        if kind == 2:
+            masks[idx] = c
+        output.append(c)
+    return bytes(output)
+
+def fixture(media, kind=4, version=102):
+    text = "demo数据" if kind != 3 else "abc"
+    block = text.encode("utf-8").ljust(32, b"\0")
+    end = struct.pack(">I", 32) + ecb(block, fit("fenlan==ieway", version))
+    values = (f"tag:www.ieway.cn|version:{version}|enctype:{kind}|passwd:{end.hex()}|next_fp:0|").encode()
+    record = bytearray(2048)
+    record[0] = version
+    record[66:70] = b"EWAY"
+    record[133:137] = struct.pack(">I", 192)
+    label = "cn.ieway_ifenlan.com" if version > 102 else "ieway_ifenlan.com.cn"
+    record[137:329] = ecb(values.ljust(192, b"\0"), fit(label, version))
+    n = 1 << 20
+    return b"".join(wrap_block(media[i:i+n], kind, text, version)
+                    for i in range(0, len(media), n)) + record
+
+def command(*args, status=0):
+    result = subprocess.run([cli, *args], text=True, capture_output=True,
+                            env={"PATH": "/usr/bin:/bin", "HOME": str(root)}, timeout=45)
+    assert result.returncode == status, (args, result.returncode, result.stdout, result.stderr)
+    return result.stdout
+
+def write_video(path, seconds=1, legacy=False):
+    video = ["-c:v", "wmv2", "-c:a", "wmav2"] if legacy else ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=15",
+                    "-f", "lavfi", "-i", "sine=f=440:r=44100", "-t", str(seconds), *video, path], check=True)
+    return path.read_bytes()
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def verify_mp4(file):
+    info = subprocess.check_output([ffprobe, "-v", "error", "-of", "json", "-show_entries",
+                                    "stream=codec_name", file])
+    streams = {s["codec_name"] for s in json.loads(info)["streams"]}
+    assert streams == {"aac", "h264"}, streams
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", file, "-f", "null", "-"], check=True)
+
+def check(tmp):
+    src = tmp / "输入 案例"
+    out = tmp / "输出 案例"
+    child = src / "第二级"
+    child.mkdir(parents=True)
+    original = write_video(tmp / "video.mp4")
+    ext = 1048576 + 29 - len(original)
+    movie = original + struct.pack(">I4s", ext, b"free") + bytes(ext - 8)
+    examples = []
+    for i, v in [(1, 101), (2, 102), (3, 102), (4, 100), (4, 102), (4, 103)]:
+        source = (child if i > 1 else src) / f"测试 {i}-{v}.EV4"
+        source.write_bytes(fixture(movie, i, v))
+        examples.append(source)
+    fingerprints = [digest(p) for p in examples]
+    (child / "隐藏循环").symlink_to(src)
+    (src / ".隐藏.ev4").write_bytes(b"ignored")
+    (src / "说明.txt").write_text("ignored", encoding="utf-8")
+    assert "6 个" in command("--info", src, examples[0])
+    assert not out.exists()
+    command("-o", out, src, examples[0])
+    for source in examples:
+        target = out / source.relative_to(tmp).with_suffix(".mp4")
+        assert target.read_bytes() == movie, target
+    assert len(list(out.rglob("*.mp4"))) == len(examples)
+    assert fingerprints == [digest(p) for p in examples]
+    print("通过  递归、中文与空格、扩展名大小写、去重、防循环、分块读取、原 MP4 字节一致")
+
+    old = tmp / "旧格式.ev4"
+    wmv = write_video(tmp / "video.wmv", legacy=True)
+    old.write_bytes(fixture(wmv))
+    command("-o", out, "--original", old)
+    assert (out / "旧格式.wmv").read_bytes() == wmv
+    existing = out / "旧格式.mp4"
+    existing.write_bytes(b"keep")
+    command("--output", out, old)
+    verify_mp4(out / "旧格式 (2).mp4")
+    assert existing.read_bytes() == b"keep"
+    print("通过  WMV 保留原格式、转码、逐帧解码、同名保护")
+
+    broken = tmp / "损坏.ev4"
+    broken.write_bytes(b"EV4")
+    command("-o", out, broken, old, status=1)
+    verify_mp4(out / "旧格式 (3).mp4")
+    assert not (out / "损坏.mp4").exists()
+    for invalid in [bytes(5000), b"abc"*2048, fixture(b"no media here"), fixture(original, 9)]:
+        broken.write_bytes(invalid)
+        command("-o", out, broken, status=1)
+    command("-o", out, tmp / "不存在.ev4", status=1)
+    command("-o", status=2)
+    command("--unknown", status=2)
+    command("--help")
+    assert not list(out.rglob(".ev4-*"))
+    print("通过  无效文件、未知类型、错误参数、继续处理下一项、失败后清理")
+
+    cancel = tmp / "中止测试.ev4"
+    cancel.write_bytes(fixture(write_video(tmp / "long.wmv", seconds=90, legacy=True)))
+    before = digest(cancel)
+    proc = subprocess.Popen([cli, "-o", out, cancel], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        end = time.monotonic() + 15
+        while not list(out.glob(".ev4-*/converted.mp4")) and proc.poll() is None and time.monotonic() < end:
+            time.sleep(0.02)
+        assert proc.poll() is None and list(out.glob(".ev4-*/converted.mp4")), "没有进入转码阶段"
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=8)
+        assert proc.returncode == 130, (proc.returncode, stdout, stderr)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=8)
+    assert not list(out.glob(".ev4-*")) and not (out / "中止测试.mp4").exists()
+    assert digest(cancel) == before
+    print("通过  转码中停止、取消后清理、源文件校验")
+    if len(sys.argv) == 2:
+        subprocess.run([sys.argv[1], old, broken, out], check=True, timeout=30)
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix=".test-", dir=root) as folder:
+        check(Path(folder))
