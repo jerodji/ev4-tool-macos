@@ -2,11 +2,76 @@
 
 ev4 视频转换为 mp4 的工具, 适用于macos.
 
-从 GitHub 克隆后，先按下文的[源码与复测](#源码与复测)运行构建脚本，生成本机可运行的应用包。
+从 GitHub 克隆后，按[从源码构建](#从源码构建)生成可双击运行的应用包。
 
 双击 **EV4 转换器.app**，把本地 `.ev4` 文件或整个文件夹拖进窗口，点 **开始转换**。结果默认放在应用旁的 **输出** 文件夹。点击 **打开输出目录** 或完成项右侧的放大镜，即可在访达中找到结果。
 
 这份应用面向当前 Apple 芯片 Mac（arm64）构建，内含 FFmpeg、FFprobe 和所需的媒体库。直接运行无需安装 Python、Homebrew、Wine 或 Windows 环境。所有处理均在本机进行。请仅处理你有权转换的文件。
+
+## 从源码构建
+
+### 系统和版本要求
+
+| 项目 | 要求或已验证版本 |
+| --- | --- |
+| 芯片 | Apple 芯片（M 系列，`arm64`）。请使用原生终端。运行 `uname -m` 应输出 `arm64`。 |
+| macOS | 建议使用 **macOS 26 或更新版本**。下文流程在 **macOS 27.2.1** 验证。 |
+| Swift 工具链 | 安装完整的 **Xcode**。验证版本为 **Xcode 27.3（Swift 6.4.4）**。脚本使用 Swift 5 语言模式。 |
+| Python | **Python 3**。验证版本为 **3.14.5**。 |
+| FFmpeg / FFprobe | 安装 Homebrew 的 `ffmpeg`，它同时提供两条命令。验证版本为 **9.0.2**。脚本会把它们和依赖库一起复制进应用包。 |
+
+Swift 主程序的部署目标是 macOS 14.0。完整应用的最低运行版本还取决于构建时内置的 FFmpeg、FFprobe 和动态库。本次验证使用的媒体组件以 **macOS 26.0** 为最低部署目标。较早的 macOS 版本尚未验证整套构建和转换流程。
+
+### 1. 安装构建工具
+
+安装完整的 Xcode，首次打开时按提示完成初始化。选择与自己的 macOS 兼容的 Xcode 版本。可查阅 [Apple 的 Xcode 下载和系统要求](https://developer.apple.com/support/xcode/)。
+
+在准备构建的终端里执行以下命令，让当前会话使用 Xcode 提供的 Swift 工具链。如果 Xcode 安装在其他位置，修改路径后再执行。
+
+```sh
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+xcodebuild -version
+xcrun --find swiftc
+```
+
+`xcrun --find swiftc` 应输出 Xcode 内的编译器路径。如果编译时报 `SwiftUIMacros` 找不到，先确认当前终端已设置上面的 `DEVELOPER_DIR`。本机的独立 Command Line Tools 缺少此项目需要的 SwiftUI 宏插件。
+
+如果还没有 Homebrew，先按 [Homebrew 官方安装说明](https://brew.sh/) 安装，并执行安装程序显示的 Shell 环境设置。随后安装 Python 和媒体工具。
+
+```sh
+brew install python ffmpeg
+```
+
+运行下面的命令确认当前终端可以找到所需工具。若出现 `brew: command not found`，且 Homebrew 已安装在 Apple 芯片默认路径，可先执行 `eval "$(/opt/homebrew/bin/brew shellenv)"`。
+
+```sh
+uname -m
+sw_vers -productVersion
+swiftc --version
+python3 --version
+command -v ffmpeg ffprobe
+ffmpeg -version | head -n 1
+```
+
+### 2. 克隆并构建
+
+```sh
+git clone https://github.com/jerodji/ev4-tool-macos.git
+cd ev4-tool-macos
+./Scripts/build.sh
+```
+
+构建成功后，终端会打印「已构建」，仓库根目录会生成 **EV4 转换器.app** 和 **输出/**。构建脚本会完成本地签名。日常使用可直接打开生成的应用，运行时所需的媒体工具已经打包。
+
+### 3. 验证并打开
+
+```sh
+codesign --verify --deep --strict "EV4 转换器.app"
+./decrypt --help
+open "EV4 转换器.app"
+```
+
+签名校验成功时通常没有输出。`./decrypt --help` 应显示中文命令行帮助。也可以在访达中双击 **EV4 转换器.app**。转换结果默认保存到同级的 **输出/** 目录。
 
 ## 使用方法
 
@@ -61,10 +126,9 @@ ev4 视频转换为 mp4 的工具, 适用于macos.
 | `Tests/`                                     | 合成样本、批处理、界面队列和 macOS 播放检查         |
 | `EV4 转换器.app/Contents/Resources/Notices/` | 本机媒体组件清单及随附许可文本                      |
 
-只有开发或复测时才需要 Swift 工具链和 Python 3。首次从源码构建还需要 Homebrew 版 FFmpeg 和 FFprobe。重新构建前先退出应用。以下命令在 `ev4-tool-macos` 目录运行。
+重新构建时，先退出正在运行的应用，再执行 `./Scripts/build.sh`。构建完成后，可在仓库根目录执行以下测试。
 
 ```sh
-./Scripts/build.sh
 ./Tests/run.sh
 ./Tests/run.sh "/路径/已转换的视频.mp4"
 ```
