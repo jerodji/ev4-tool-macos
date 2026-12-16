@@ -14,9 +14,9 @@ import tempfile
 import time
 
 root = Path(__file__).resolve().parent.parent
-standalone = sys.argv[1:] == ["--standalone"]
+standalone = sys.argv[1:2] == ["--standalone"]
 if standalone:
-    cli = root / ".build" / "decrypt"
+    cli = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else root / ".build" / "decrypt"
     ffmpeg = shutil.which("ffmpeg")
     ffprobe = shutil.which("ffprobe")
     if not ffmpeg or not ffprobe:
@@ -138,8 +138,9 @@ def check(tmp):
     (src / ".隐藏.ev4").write_bytes(b"ignored")
     (src / "说明.txt").write_text("ignored", encoding="utf-8")
     assert "6 个" in command("--info", src, examples[0])
-    assert not out.exists()
+    assert not out.exists() and not list(src.rglob("*.mp4"))
     command("-o", out, src, examples[0])
+    assert not list(src.rglob("*.mp4"))
     for source in examples:
         target = out / source.relative_to(tmp).with_suffix(".mp4")
         assert target.read_bytes() == movie, target
@@ -147,9 +148,35 @@ def check(tmp):
     assert fingerprints == [digest(p) for p in examples]
     print("通过  递归、中文与空格、扩展名大小写、去重、防循环、分块读取、原 MP4 字节一致")
 
+    if standalone:
+        minimal = {**cli_env, "PATH": "/usr/bin:/bin"}
+        for args, status in [(["--info", examples[0]], 0), ([examples[0]], 1)]:
+            result = subprocess.run([cli, *args], text=True, capture_output=True, env=minimal, timeout=10)
+            assert result.returncode == status, (args, result.stdout, result.stderr)
+        assert "ffprobe" in result.stderr and not list(src.rglob(".ev4-*"))
+        assert not examples[0].with_suffix(".mp4").exists()
+        print("通过  未安装 FFmpeg 时可读取信息，转换时提示缺少 ffprobe 并清理临时文件")
+    command(src, examples[0])
+    for source in examples:
+        assert source.with_suffix(".mp4").read_bytes() == movie
+    assert len(list(src.rglob("*.mp4"))) == len(examples)
+    first = examples[0].with_suffix(".mp4")
+    first.write_bytes(b"keep")
+    command(examples[0], examples[-1])
+    assert first.read_bytes() == b"keep"
+    for source in (examples[0], examples[-1]):
+        assert source.with_name(source.stem + " (2).mp4").read_bytes() == movie
+    assert fingerprints == [digest(p) for p in examples]
+    assert not list(src.rglob(".ev4-*"))
+    print("通过  按各源文件目录保存、递归和多路径、默认同名保护、显式指定输出目录")
+
     old = tmp / "旧格式.ev4"
     wmv = write_video(tmp / "video.wmv", legacy=True)
     old.write_bytes(fixture(wmv))
+    command("--original", old)
+    assert old.with_suffix(".wmv").read_bytes() == wmv
+    command(old)
+    verify_mp4(old.with_suffix(".mp4"))
     command("-o", out, "--original", old)
     assert (out / "旧格式.wmv").read_bytes() == wmv
     existing = out / "旧格式.mp4"

@@ -3,7 +3,7 @@ import Darwin
 
 enum Command {
     #if EV4_STANDALONE_CLI
-    private static let invocation = "./.build/decrypt"
+    private static let invocation = CommandLine.arguments[0]
     #else
     private static let invocation = "./decrypt"
     #endif
@@ -16,7 +16,7 @@ enum Command {
     可直接将 .ev4 文件或文件夹拖进终端，文件夹会递归扫描。
     默认生成兼容 MP4，保留源文件。遇到同名文件自动加编号。
 
-      -o, --output 目录       指定保存位置，默认是项目目录下的「输出」
+      -o, --output 目录       指定保存目录，默认与每个 EV4 源文件同目录
           --original          保留原始容器及编码，如 WMV
           --info, --viewMeta  仅读取版本、类型、尺寸、时长和大小
       -h, --help              查看帮助
@@ -32,7 +32,7 @@ enum Command {
     static func run(_ args: [String]) -> Int32 {
         var mode = OutputMode.mp4
         var infoOnly = false, pathsOnly = false
-        var output = Paths.output
+        var output: URL?
         var inputs = [URL]()
         let interactive = isatty(STDERR_FILENO) != 0
         var it = args.makeIterator()

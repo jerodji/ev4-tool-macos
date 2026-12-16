@@ -1,13 +1,14 @@
 # EV4 转换器 · macOS
 
-ev4 视频转换为 mp4 的工具, 适用于macos.
+在 Mac 上将本地 `.ev4` 视频转换为 MP4。**推荐[方式三](#方式三-下载预编译命令行工具推荐)**，下载轻量版，安装 FFmpeg 即可在终端转换。
 
 - [方式一 构建并使用 App](#方式一-构建并使用-app)。在访达中打开应用，拖入文件或文件夹。
-- [方式二 使用独立命令行工具](#方式二-使用独立命令行工具)。在终端中转换，适合批量处理或写脚本。
+- [方式二 使用独立命令行工具](#方式二-使用独立命令行工具)。从源码编译命令行工具，适合希望自行构建的用户。
+- [方式三 下载预编译命令行工具（推荐）](#方式三-下载预编译命令行工具推荐)。[直接下载 ZIP](https://github.com/jerodji/ev4-tool-macos/releases/latest/download/ev4-tool-macos-arm64.zip)，无需编译。
 
 双击 **EV4 转换器.app**，把本地 `.ev4` 文件或整个文件夹拖进窗口，点 **开始转换**。结果默认放在应用旁的 **输出** 文件夹。点击 **打开输出目录** 或完成项右侧的放大镜，即可在访达中找到结果。
 
-这份应用面向当前 Apple 芯片 Mac（arm64）构建，内含 FFmpeg、FFprobe 和所需的媒体库。直接运行无需安装 Python、Homebrew、Wine 或 Windows 环境。所有处理均在本机进行。请仅处理你有权转换的文件。
+三种方式均适用于 Apple 芯片 Mac（arm64）。方式一构建的 App 内含 FFmpeg 和 FFprobe，方式二和方式三共用本机安装的媒体工具。所有处理均在本机进行。请仅处理你有权转换的文件。
 
 ## 方式一 构建并使用 App
 
@@ -78,7 +79,7 @@ codesign --verify --deep --strict "EV4 转换器.app"
 open "EV4 转换器.app"
 ```
 
-签名校验成功时通常没有输出。`./decrypt --help` 应显示中文命令行帮助。也可以在访达中双击 **EV4 转换器.app**。转换结果默认保存到同级的 **输出/** 目录。
+签名校验成功时通常没有输出。`./decrypt --help` 应显示中文命令行帮助。也可以在访达中双击 **EV4 转换器.app**。在图形界面中转换时，结果默认保存到应用旁的 **输出/** 目录。
 
 ### 在 App 中转换
 
@@ -120,7 +121,7 @@ cd ev4-tool-macos
 ### 转换示例
 
 ```sh
-# 转换单个文件，默认保存到仓库内的「输出」目录
+# 转换单个文件，默认保存到视频所在目录
 ./.build/decrypt "/路径/视频 01.ev4"
 
 # 递归处理文件夹，并指定保存位置
@@ -133,11 +134,85 @@ cd ev4-tool-macos
 ./.build/decrypt --original -o "./输出/原格式" "/路径/视频 01.ev4"
 ```
 
-在终端中输入命令和一个空格后，也可以把文件或文件夹拖进终端来补全路径。已按方式一构建 App 的读者仍可使用原来的 `./decrypt`，它会调用 App 内的命令行入口。
+在终端中输入命令和一个空格后，也可以把文件或文件夹拖进终端来补全路径。已按方式一构建 App 的读者仍可使用原来的 `./decrypt`，它会调用 App 内的命令行入口。所有命令行入口都默认将结果保存在对应源文件旁，递归转换时也一样。指定 `-o` 后会在目标目录下保留输入文件夹的目录结构。图形界面的默认保存位置仍为应用旁的「输出」目录。
 
 `--info` 和 `--viewMeta` 只读文件元数据。尺寸和时长取自 EV4 描述字段，可能被取整。转换完成后的摘要来自实际媒体流。`-o` 和 `--output` 指定目录。按 Control-C 可停止批处理。文件名以短横线开头时，在路径前加 `--`。
 
 退出码 `0` 表示成功，`1` 表示存在失败项，`2` 表示参数有误，`130` 表示用户停止。
+
+## 方式三 下载预编译命令行工具（推荐）
+
+**[下载轻量版 ZIP](https://github.com/jerodji/ev4-tool-macos/releases/latest/download/ev4-tool-macos-arm64.zip)** · [SHA-256 校验文件](https://github.com/jerodji/ev4-tool-macos/releases/latest/download/ev4-tool-macos-arm64.zip.sha256) · [所有版本](https://github.com/jerodji/ev4-tool-macos/releases)
+
+适合希望下载后直接在终端转换的用户。压缩包内有 `decrypt` 和使用说明，无需克隆仓库、编译源码或构建 App。请仅处理你有权转换的本地文件。
+
+### 1. 确认环境并安装 FFmpeg
+
+- **电脑**需要 Apple 芯片（M 系列，`arm64`）。此版本不支持 Intel Mac。
+- **系统**的最低编译目标为 macOS 14.0。已在 macOS 27.2.1 和 FFmpeg 9.0.2 上验证。较早的系统还需选择兼容的 FFmpeg 版本。
+- **转换依赖**为 `ffmpeg` 和 `ffprobe`，终端应能通过 `PATH` 找到这两条命令。转码需要 `libx264` 和 `aac` 编码器。只运行 `--help` 或 `--info` 无需 FFmpeg。
+
+已有可用的 FFmpeg 可跳过安装。使用 [Homebrew](https://brew.sh/zh-cn/) 时，安装 [ffmpeg](https://formulae.brew.sh/formula/ffmpeg) 会同时提供两条命令。
+
+```sh
+brew install ffmpeg
+command -v ffmpeg ffprobe
+```
+
+最后一条命令应输出两个可执行文件的路径。运行预编译工具无需 Xcode、Swift 编译器、Python 或开发者账号。Homebrew 安装过程中可能会另行提示安装 Apple 命令行工具。
+
+### 2. 下载、校验并解压
+
+在 [GitHub Releases](https://github.com/jerodji/ev4-tool-macos/releases/latest) 的 **Assets** 中下载 `ev4-tool-macos-arm64.zip` 和对应的 `.zip.sha256`。GitHub 自动生成的 `Source code` 压缩包只包含源码。
+
+假设两个文件都保存在「下载」目录，运行以下命令校验压缩包。
+
+```sh
+cd "$HOME/Downloads"
+shasum -a 256 -c ev4-tool-macos-arm64.zip.sha256
+```
+
+确认显示 `ev4-tool-macos-arm64.zip: OK` 后，在访达中双击 ZIP 解压。若校验失败，请停止使用并从同一版本重新下载。打开终端，进入解压后的文件夹并查看帮助。
+
+```sh
+cd "$HOME/Downloads/ev4-tool-macos-arm64"
+./decrypt --help
+```
+
+如果解压到了其他位置，将上面的目录替换为实际路径。看到中文帮助后即可开始转换。
+
+### 3. 首次运行遇到 macOS 拦截时
+
+轻量版使用本机临时签名（Ad Hoc），未使用 Developer ID 签名，也未经过 Apple 公证。首次运行时，macOS 可能提示无法验证开发者。仅在确认来源可信且校验通过后，为 `decrypt` 单独授权。
+
+1. 先在解压目录运行一次 `./decrypt --help`。若系统拦截，请关闭提示。
+2. 打开 **系统设置 → 隐私与安全性**，向下滚动到 **安全性**，找到与 `decrypt` 对应的提示。
+3. 点击 **仍要打开**，按提示验证身份并确认打开。回到终端，重新运行 `./decrypt --help`。
+
+无需关闭系统安全保护。如果没有「仍要打开」选项，可按仓库 README 中的方式二从源码构建。受管理的 Mac 请联系管理员。若系统报告恶意软件或文件损坏，请停止运行。详见 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+
+### 4. 转换文件
+
+在解压目录中运行命令。把示例路径换成实际路径，也可以输入 `./decrypt ` 后将文件或文件夹拖进终端，再按回车。
+
+```sh
+# 单个文件，结果为同目录下的「第一讲.mp4」
+./decrypt "/路径/第一讲.ev4"
+
+# 递归处理，结果分别保存在每个源文件旁
+./decrypt "/路径/课程文件夹"
+
+# 统一保存到指定目录，保留输入文件夹的目录结构
+./decrypt -o "$HOME/Movies/EV4" "/路径/课程文件夹"
+
+# 仅读取文件信息
+./decrypt --info "/路径/第一讲.ev4"
+
+# 保留原始封装和编码
+./decrypt --original "/路径/第一讲.ev4"
+```
+
+源文件保持不变。已有同名结果时，自动生成 `第一讲 (2).mp4` 等新文件。源目录只读时，请用 `-o` 指定可写目录。
 
 ## 兼容性与排错
 
@@ -165,3 +240,5 @@ cd ev4-tool-macos
 ```
 
 测试会在当前目录内临时生成短片并自动清理。传入路径时会额外使用 AVFoundation 检查指定视频。构建独立命令行工具后，可执行 `python3 -B Tests/integration.py --standalone` 验证其转换功能。
+
+发布轻量版时，运行 `./Scripts/package-cli.sh`。脚本会重建命令行工具，打包后解压并执行集成测试，验证通过后将 ZIP 和 SHA-256 校验文件放在 `.build/release/`。打包测试需要 Python 3 和 FFmpeg。

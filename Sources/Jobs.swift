@@ -7,16 +7,11 @@ enum OutputMode: String, CaseIterable {
 }
 
 enum Paths {
-    static var root: URL {
-        #if EV4_STANDALONE_CLI
-        let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        return executable.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
-        #else
-        return Bundle.main.bundleURL.deletingLastPathComponent()
-        #endif
+    #if !EV4_STANDALONE_CLI
+    static var output: URL {
+        Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("输出", isDirectory: true)
     }
-
-    static var output: URL { root.appendingPathComponent("输出", isDirectory: true) }
+    #endif
 
     static func helper(_ name: String) throws -> URL {
         #if EV4_STANDALONE_CLI
@@ -135,16 +130,24 @@ struct Completed {
 /// Use a fresh, private staging directory on the destination volume. A rename
 /// with RENAME_EXCL publishes only a completed file and never replaces a user file.
 enum Converter {
-    static func convert(_ job: Job, output: URL, mode: OutputMode, stop: StopToken,
+    static func convert(_ job: Job, output: URL?, mode: OutputMode, stop: StopToken,
                         notify: (Update) -> Void) throws -> Completed {
         try stop.check()
         let fm = FileManager.default
         let reader = try EV4Reader(url: job.source)
-        let dir = job.directory(in: output)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let realDir = dir.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        guard realDir.starts(with: output.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
-        else { throw ToolError("输出子目录包含指向外部的符号链接，已跳过。") }
+        let dir: URL
+        if let output {
+            dir = job.directory(in: output)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let realDir = dir.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            guard realDir.starts(with: output.resolvingSymlinksInPath().standardizedFileURL.pathComponents)
+            else { throw ToolError("输出子目录包含指向外部的符号链接，已跳过。") }
+        } else {
+            dir = job.source.deletingLastPathComponent()
+            guard fm.isWritableFile(atPath: dir.path) else {
+                throw ToolError("源文件所在目录不可写，请用 -o 指定可写的输出目录。")
+            }
+        }
         let temp = dir.appendingPathComponent(".ev4-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: temp) }
