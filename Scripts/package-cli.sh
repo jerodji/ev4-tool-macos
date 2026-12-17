@@ -12,9 +12,10 @@ install -m 755 .build/decrypt "$stage/$name/decrypt"
 
 # Keep the offline guide in sync with the download instructions.
 awk '
-    /^## 方式二 下载预编译命令行工具/ { copy = 1; print "# EV4 转换器 · macOS 轻量命令行版"; next }
+    /^## [0-9]+ 下载预编译命令行工具/ { copy = 1; print "# EV4 转换器 · macOS 轻量命令行版"; next }
     /^## / && copy { exit }
-    copy { print }
+    # The standalone guide starts at section 1, without the repository chapter prefix.
+    copy { sub(/^### [0-9]+\./, "## "); print }
     END { if (!copy) exit 1 }
 ' README.md > "$stage/$name/README.md"
 
