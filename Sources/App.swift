@@ -24,16 +24,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeMenu()
-        let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 545),
+        let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 580),
                             styleMask: [.titled, .closable, .miniaturizable, .resizable],
                             backing: .buffered, defer: false)
         main.title = "EV4 转换器"
         main.titleVisibility = .hidden
         main.titlebarAppearsTransparent = true
         main.isReleasedWhenClosed = false
-        main.contentMinSize = NSSize(width: 630, height: 500)
+        main.contentMinSize = NSSize(width: 630, height: 535)
         main.contentView = NSHostingView(rootView: ConverterView(model: model))
-        main.setContentSize(NSSize(width: 750, height: 545))
+        main.setContentSize(NSSize(width: 750, height: 580))
         main.delegate = self
         main.center()
         window = main

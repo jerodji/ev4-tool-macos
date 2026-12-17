@@ -12,7 +12,7 @@ install -m 755 .build/decrypt "$stage/$name/decrypt"
 
 # Keep the offline guide in sync with the download instructions.
 awk '
-    /^## 方式三 / { copy = 1; print "# EV4 转换器 · macOS 轻量命令行版"; next }
+    /^## 方式二 下载预编译命令行工具/ { copy = 1; print "# EV4 转换器 · macOS 轻量命令行版"; next }
     /^## / && copy { exit }
     copy { print }
     END { if (!copy) exit 1 }
@@ -26,6 +26,7 @@ awk '
     /usr/bin/ditto -x -k "$name.zip" unpacked
     cd "unpacked/$name"
     test -x decrypt
+    grep -q -- "--trash" README.md
     codesign --verify --strict ./decrypt
     ./decrypt --help >/dev/null
 )

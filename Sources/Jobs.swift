@@ -7,12 +7,6 @@ enum OutputMode: String, CaseIterable {
 }
 
 enum Paths {
-    #if !EV4_STANDALONE_CLI
-    static var output: URL {
-        Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("输出", isDirectory: true)
-    }
-    #endif
-
     static func helper(_ name: String) throws -> URL {
         #if EV4_STANDALONE_CLI
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
@@ -50,9 +44,30 @@ final class StopToken: @unchecked Sendable {
     func check() throws { if isStopped { throw CancellationError() } }
 }
 
+// A batch can run for hours. Never trash a new or edited file at a queued path.
+struct FileVersion: Equatable {
+    private let device: dev_t
+    private let inode: ino_t
+    private let size: off_t
+    private let modified: time_t
+    private let nanoseconds: Int
+
+    init?(_ url: URL) {
+        var metadata = stat()
+        guard lstat(url.path, &metadata) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG else { return nil }
+        device = metadata.st_dev
+        inode = metadata.st_ino
+        size = metadata.st_size
+        modified = metadata.st_mtimespec.tv_sec
+        nanoseconds = metadata.st_mtimespec.tv_nsec
+    }
+}
+
 struct Job: Identifiable, Equatable {
     let source: URL
     let subfolders: [String]
+    let sourceVersion: FileVersion?
     var id: String { source.path }
     var displayName: String { (subfolders + [source.lastPathComponent]).joined(separator: "/") }
     func directory(in output: URL) -> URL {
@@ -70,20 +85,22 @@ struct ScanResult {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
         func include(_ url: URL, folders: [String]) {
             if seen.insert(url.path).inserted {
-                result.jobs.append(Job(source: url, subfolders: folders))
+                result.jobs.append(Job(source: url, subfolders: folders, sourceVersion: FileVersion(url)))
             }
         }
         for supplied in urls {
             if stop.isStopped { break }
-            let root = supplied.standardizedFileURL.resolvingSymlinksInPath()
             do {
-                guard root.isFileURL else { throw ToolError("只支持本机文件或文件夹。") }
+                guard supplied.isFileURL else { throw ToolError("只支持本机文件或文件夹。") }
+                guard try supplied.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
+                else { throw ToolError("请直接选择源文件或文件夹，跳过符号链接。") }
+                let root = supplied.standardizedFileURL.resolvingSymlinksInPath()
                 let props = try root.resourceValues(forKeys: Set(keys))
                 if props.isDirectory == true {
                     let prefix = root.pathComponents.count
                     let label = root.lastPathComponent == "/" ? [] : [root.lastPathComponent]
                     guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: keys,
-                        options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                        options: [.skipsPackageDescendants],
                         errorHandler: { url, error in
                             result.errors.append("\(url.lastPathComponent) · \(error.localizedDescription)")
                             return true
@@ -91,7 +108,12 @@ struct ScanResult {
                     var found: [URL] = []
                     for case let file as URL in walk {
                         if stop.isStopped { break }
-                        guard file.pathExtension.lowercased() == "ev4" else { continue }
+                        let name = file.lastPathComponent
+                        if name == ".Trash" || name == ".Trashes" {
+                            walk.skipDescendants()
+                            continue
+                        }
+                        guard !name.hasPrefix("._"), file.pathExtension.lowercased() == "ev4" else { continue }
                         do {
                             let items = try file.resourceValues(forKeys: Set(keys))
                             if items.isRegularFile == true && items.isSymbolicLink != true { found.append(file) }
@@ -125,6 +147,41 @@ struct Update {
 struct Completed {
     let url: URL
     let summary: String
+    let savedVersion: FileVersion?
+}
+
+/// Only enqueue successful conversions. Never rescan a directory to decide what to move.
+struct SourceTrash {
+    private var entries: [(index: Int, job: Job, result: Completed)] = []
+
+    mutating func enqueue(_ job: Job, result: Completed, index: Int) {
+        entries.append((index, job, result))
+    }
+
+    func finish(stop: StopToken, report: (Int, URL, String?) -> Void) -> (moved: Int, failed: Int) {
+        var moved = 0, failed = 0
+        for (index, job, result) in entries {
+            if stop.isStopped { break }
+            do {
+                guard let saved = result.savedVersion, FileVersion(result.url) == saved else {
+                    throw ToolError("输出文件已变化或无法访问，已跳过原文件。")
+                }
+                guard let source = job.sourceVersion, FileVersion(job.source) == source else {
+                    throw ToolError("原文件已变化或无法访问，已跳过。")
+                }
+                try stop.check()
+                try FileManager.default.trashItem(at: job.source, resultingItemURL: nil)
+                moved += 1
+                report(index, job.source, nil)
+            } catch is CancellationError {
+                break
+            } catch {
+                failed += 1
+                report(index, job.source, error.localizedDescription)
+            }
+        }
+        return (moved, failed)
+    }
 }
 
 /// Use a fresh, private staging directory on the destination volume. A rename
@@ -145,7 +202,7 @@ enum Converter {
         } else {
             dir = job.source.deletingLastPathComponent()
             guard fm.isWritableFile(atPath: dir.path) else {
-                throw ToolError("源文件所在目录不可写，请用 -o 指定可写的输出目录。")
+                throw ToolError("源文件所在目录不可写，请更改保存位置或用 -o 指定可写目录。")
             }
         }
         let temp = dir.appendingPathComponent(".ev4-" + UUID().uuidString, isDirectory: true)
@@ -181,13 +238,14 @@ enum Converter {
             finalMedia = result
         }
         try stop.check()
+        let savedVersion = FileVersion(file)
         let base = job.source.deletingPathExtension().lastPathComponent
         for i in 1...10000 {
             let suffix = i == 1 ? "" : " (\(i))"
             let url = dir.appendingPathComponent(base + suffix + "." + ext)
             if renamex_np(file.path, url.path, UInt32(RENAME_EXCL)) == 0 {
                 notify(Update(1, "已完成"))
-                return Completed(url: url, summary: finalMedia.summary)
+                return Completed(url: url, summary: finalMedia.summary, savedVersion: savedVersion)
             }
             let code = errno
             guard code == EEXIST else { throw ToolError("保存失败，\(String(cString: strerror(code)))。") }

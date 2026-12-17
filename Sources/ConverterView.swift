@@ -35,7 +35,7 @@ struct ConverterView: View {
         .padding(.horizontal, 26)
         .padding(.top, 10)
         .padding(.bottom, 22)
-        .frame(minWidth: 620, minHeight: 490)
+        .frame(minWidth: 620, minHeight: 520)
         .background(Color(nsColor: .windowBackgroundColor))
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.busy, !urls.isEmpty else { return false }
@@ -142,6 +142,9 @@ struct ConverterView: View {
             if item.processing {
                 Text("\(Int(item.fraction * 100))%").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             } else if let result = item.result {
+                if let error = item.failure {
+                    Button("查看原因") { model.message = error }.buttonStyle(.link)
+                }
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting([result.url])
                 } label: { Image(systemName: "magnifyingglass") }
@@ -173,16 +176,32 @@ struct ConverterView: View {
             }
             HStack(spacing: 14) {
                 Text("保存位置").fontWeight(.medium)
-                Button(action: model.showFolder) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "folder.fill").foregroundStyle(ocean)
-                        Text((model.output.path as NSString).abbreviatingWithTildeInPath)
-                            .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                if let folder = model.output {
+                    Button(action: model.showFolder) {
+                        Label((folder.path as NSString).abbreviatingWithTildeInPath, systemImage: "folder.fill")
+                            .lineLimit(1).truncationMode(.middle)
                     }
+                    .buttonStyle(.plain).help("在访达中打开 \(folder.path)")
+                    Spacer(minLength: 6)
+                    Button("恢复同目录") { model.output = nil }.disabled(model.busy)
+                } else {
+                    Label("与各 EV4 原文件同目录", systemImage: "folder")
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
                 }
-                .buttonStyle(.plain).help("在访达中打开 \(model.output.path)")
-                Spacer(minLength: 6)
                 Button("更改…", action: model.pickFolder).disabled(model.busy)
+            }
+            HStack(spacing: 14) {
+                Text("原始文件").fontWeight(.medium)
+                Toggle("保留 EV4 原文件", isOn: $model.keepSources)
+                    .toggleStyle(.checkbox).disabled(model.busy)
+                Spacer(minLength: 0)
+                if model.keepSources {
+                    Text("取消勾选可在转换后移到废纸篓").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Label("本批结束后，仅将成功项的原文件移到废纸篓", systemImage: "trash")
+                        .font(.callout).foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.85)
+                }
             }
         }.padding(.horizontal, 3)
     }
@@ -192,6 +211,7 @@ struct ConverterView: View {
             if model.busy {
                 if model.cancelling { Text("正在停止…").foregroundStyle(.secondary) }
                 else if model.scanning { Text("正在扫描文件夹…").foregroundStyle(.secondary) }
+                else if model.movingSources { Text("正在将原文件移到废纸篓…").foregroundStyle(.secondary) }
                 else if let current = model.active {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(current.job.displayName).font(.callout).lineLimit(1).truncationMode(.middle)
@@ -204,18 +224,18 @@ struct ConverterView: View {
                 if !model.note.isEmpty {
                     Text(model.note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 } else {
-                    Label("保留源文件，同名结果自动编号", systemImage: "checkmark.shield")
+                    Label("同名结果自动编号，不覆盖已有文件", systemImage: "checkmark.shield")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.items.isEmpty || model.finished > 0 {
+                if model.output != nil || model.finished > 0 {
                     Button(action: model.showFolder) {
-                        Label("打开输出目录", systemImage: "folder")
+                        Label(model.output == nil ? "打开最近结果目录" : "打开输出目录", systemImage: "folder")
                     }.controlSize(.large)
                 }
                 if model.pending > 0 {
                     Button(action: model.start) {
-                        Label(model.items.contains(where: { $0.failure != nil }) ? "重试未完成项" : "开始转换",
+                        Label(model.items.contains(where: { $0.failure != nil && $0.result == nil }) ? "重试未完成项" : "开始转换",
                               systemImage: "play.fill").frame(minWidth: 101)
                     }.buttonStyle(.borderedProminent).tint(ocean).controlSize(.large)
                     .keyboardShortcut(.return, modifiers: .command)

@@ -41,7 +41,6 @@ codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict --verbose=1 "$bundle"
 "$bundle/Contents/MacOS/EV4Tool" --cli --help >/dev/null
 chmod +x decrypt
-mkdir -p "$root/输出"
 if [[ -e "$target" ]]; then mv "$target" "$build/previous.app"; fi
 mv "$bundle" "$target"
 echo "已构建 $target"

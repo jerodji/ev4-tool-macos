@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 root = Path(__file__).resolve().parent.parent
 standalone = sys.argv[1:2] == ["--standalone"]
@@ -120,6 +121,43 @@ def verify_mp4(file):
     assert streams == {"aac", "h264"}, streams
     subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", file, "-f", "null", "-"], check=True)
 
+def check_trash(tmp, payload, gui=None):
+    # Opt-in only. Recover just our uniquely named fixtures after checking the system Trash.
+    folder = tmp / ("界面批次" if gui else "命令行批次")
+    nested = folder / "第二层" / "第三层"
+    nested.mkdir(parents=True)
+    sources = [parent / f"EV4-test-{uuid.uuid4().hex}.Ev4" for parent in (folder, nested)]
+    for source in sources:
+        source.write_bytes(fixture(payload))
+    before = [digest(source) for source in sources]
+    broken = nested / "损坏.ev4"
+    broken.write_bytes(b"broken")
+    other = folder / "其他文件.txt"
+    other.write_bytes(b"keep")
+    (folder / "链接.ev4").symlink_to(sources[1])
+    existing = sources[0].with_suffix(".mp4")
+    existing.write_bytes(b"existing")
+    try:
+        if gui:
+            subprocess.run([gui, "--trash-test", folder], check=True, timeout=30)
+        else:
+            log = command("--trash", folder, sources[0], status=1)
+            assert "已移到废纸篓 2 个" in log, log
+        for source in sources:
+            assert not source.exists()
+        assert existing.read_bytes() == b"existing"
+        assert sources[0].with_name(sources[0].stem + " (2).mp4").read_bytes() == payload
+        assert sources[1].with_suffix(".mp4").read_bytes() == payload
+        assert broken.read_bytes() == b"broken" and other.read_bytes() == b"keep"
+        assert (folder / "链接.ev4").is_symlink()
+    finally:
+        for source, expected in zip(sources, before):
+            if not source.exists():
+                moved = Path.home() / ".Trash" / source.name
+                assert not moved.is_symlink() and digest(moved) == expected
+                moved.rename(source)
+    print("通过  " + ("界面" if gui else "命令行") + "递归混合批次、仅成功项移到系统废纸篓、原文件取回校验")
+
 def check(tmp):
     src = tmp / "输入 案例"
     out = tmp / "输出 案例"
@@ -133,11 +171,22 @@ def check(tmp):
         source = (child if i > 1 else src) / f"测试 {i}-{v}.EV4"
         source.write_bytes(fixture(movie, i, v))
         examples.append(source)
+    hidden = child / ".子目录" / "第三级" / ".示例.Ev4"
+    hidden.parent.mkdir(parents=True)
+    hidden.write_bytes(fixture(movie))
+    examples.append(hidden)
     fingerprints = [digest(p) for p in examples]
     (child / "隐藏循环").symlink_to(src)
-    (src / ".隐藏.ev4").write_bytes(b"ignored")
+    (src / "._元数据.ev4").write_bytes(b"ignored")
+    (src / ".Trash").mkdir()
+    (src / ".Trash" / "忽略.ev4").write_bytes(b"ignored")
+    (src / "链接.ev4").symlink_to(examples[0])
     (src / "说明.txt").write_text("ignored", encoding="utf-8")
-    assert "6 个" in command("--info", src, examples[0])
+    assert "7 个" in command("--info", src, examples[0])
+    assert "--trash" in command("--help")
+    command("--info", "--trash", src, status=2)
+    command("--trash", src / "链接.ev4", status=1)
+    assert fingerprints == [digest(p) for p in examples]
     assert not out.exists() and not list(src.rglob("*.mp4"))
     command("-o", out, src, examples[0])
     assert not list(src.rglob("*.mp4"))
@@ -204,7 +253,7 @@ def check(tmp):
     cancel = tmp / "中止测试.ev4"
     cancel.write_bytes(fixture(write_video(tmp / "long.wmv", seconds=90, legacy=True)))
     before = digest(cancel)
-    proc = subprocess.Popen([cli, "-o", out, cancel], env=cli_env,
+    proc = subprocess.Popen([cli, "--trash", "-o", out, examples[0], cancel], env=cli_env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         end = time.monotonic() + 15
@@ -219,9 +268,15 @@ def check(tmp):
             proc.terminate()
             proc.wait(timeout=8)
     assert not list(out.glob(".ev4-*")) and not (out / "中止测试.mp4").exists()
-    assert digest(cancel) == before
+    assert digest(cancel) == before and digest(examples[0]) == fingerprints[0]
+    assert (out / examples[0].with_suffix(".mp4").name).read_bytes() == movie
     print("通过  转码中停止、取消后清理、源文件校验")
+    real_trash = os.environ.get("EV4_TEST_TRASH") == "1"
+    if real_trash:
+        check_trash(tmp, original)
     if not standalone and len(sys.argv) == 2:
+        if real_trash:
+            check_trash(tmp, original, sys.argv[1])
         subprocess.run([sys.argv[1], old, broken, out], check=True, timeout=30)
 
 if __name__ == "__main__":

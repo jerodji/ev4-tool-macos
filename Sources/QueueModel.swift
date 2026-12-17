@@ -16,7 +16,9 @@ struct QueueItem: Identifiable {
 final class QueueModel: ObservableObject {
     @Published var items: [QueueItem] = []
     @Published var mode = OutputMode.mp4
-    @Published var output = Paths.output
+    @Published var output: URL?
+    @Published var keepSources = true
+    @Published var movingSources = false
     @Published var message: String?
     @Published var scanning = false
     @Published var running = false
@@ -51,7 +53,7 @@ final class QueueModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.directoryURL = output
+        panel.directoryURL = output ?? items.first?.job.source.deletingLastPathComponent()
         panel.prompt = "选择"
         panel.begin { [weak self] response in
             if response == .OK, let url = panel.url { self?.output = url }
@@ -59,10 +61,13 @@ final class QueueModel: ObservableObject {
     }
 
     func showFolder() {
-        do {
-            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-            if !NSWorkspace.shared.open(output) { message = "无法在访达中打开输出目录。" }
-        } catch { message = error.localizedDescription }
+        let lastResult = items.last { $0.result != nil }?.result?.url
+        guard let folder = output ?? lastResult?.deletingLastPathComponent()
+                ?? items.first?.job.source.deletingLastPathComponent() else {
+            message = "转换结果默认保存在每个 EV4 原文件所在的文件夹。"
+            return
+        }
+        if !NSWorkspace.shared.open(folder) { message = "无法在访达中打开输出目录。" }
     }
 
     func add(_ urls: [URL]) {
@@ -122,6 +127,7 @@ final class QueueModel: ObservableObject {
     func start() {
         guard !busy, pending > 0 else { return }
         let token = StopToken(), target = output, format = mode
+        let trashSources = !keepSources
         let tasks = items.indices.filter { items[$0].result == nil }.map { ($0, items[$0].job) }
         for (index, job) in tasks { items[index] = QueueItem(job: job) }
         note = ""
@@ -129,6 +135,7 @@ final class QueueModel: ObservableObject {
         stopToken = token
         DispatchQueue.global(qos: .userInitiated).async {
             var succeeded = 0, failed = 0
+            var trash = SourceTrash()
             for (index, job) in tasks {
                 if token.isStopped { break }
                 DispatchQueue.main.async {
@@ -142,6 +149,7 @@ final class QueueModel: ObservableObject {
                             self.items[index].status = update.text
                         }
                     }
+                    if trashSources { trash.enqueue(job, result: result, index: index) }
                     succeeded += 1
                     DispatchQueue.main.async {
                         self.items[index].processing = false
@@ -166,9 +174,26 @@ final class QueueModel: ObservableObject {
                     }
                 }
             }
+            if trashSources && succeeded > 0 && !token.isStopped {
+                DispatchQueue.main.async { self.movingSources = true }
+            }
+            let cleanup = trash.finish(stop: token) { index, _, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        self.items[index].failure = "结果已保存，原文件未移到废纸篓。\n" + error
+                        self.items[index].status = "已保存，原文件未移到废纸篓"
+                    } else {
+                        self.items[index].status = "原文件已移到废纸篓  ·  " + self.items[index].status
+                    }
+                }
+            }
             let finalNote = (token.isStopped ? "已停止  ·  " : "") + "本次完成 \(succeeded) 个"
                 + (failed == 0 ? "" : "，失败 \(failed) 个")
+                + (trashSources ? "，移到废纸篓 \(cleanup.moved) 个" : "")
+                + (cleanup.failed == 0 ? "" : "，移动失败 \(cleanup.failed) 个")
             DispatchQueue.main.async {
+                self.keepSources = true
+                self.movingSources = false
                 self.note = finalNote
                 self.endWork()
             }

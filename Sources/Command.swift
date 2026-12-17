@@ -17,6 +17,7 @@ enum Command {
     默认生成兼容 MP4，保留源文件。遇到同名文件自动加编号。
 
       -o, --output 目录       指定保存目录，默认与每个 EV4 源文件同目录
+          --trash             全部转换结束后，将成功项的 EV4 原文件移到废纸篓
           --original          保留原始容器及编码，如 WMV
           --info, --viewMeta  仅读取版本、类型、尺寸、时长和大小
       -h, --help              查看帮助
@@ -25,6 +26,7 @@ enum Command {
     示例
       \(invocation) "/路径/第一讲.ev4"
       \(invocation) "/路径/课程文件夹"
+      \(invocation) --trash "/路径/课程文件夹"
       \(invocation) --original -o "./原格式" "/路径/第一讲.ev4"
 
     请仅处理你有权转换的本地文件。
@@ -32,6 +34,7 @@ enum Command {
     static func run(_ args: [String]) -> Int32 {
         var mode = OutputMode.mp4
         var infoOnly = false, pathsOnly = false
+        var trashSources = false
         var output: URL?
         var inputs = [URL]()
         let interactive = isatty(STDERR_FILENO) != 0
@@ -42,6 +45,7 @@ enum Command {
                 switch arg {
                 case "-h", "--help": print(usage); return 0
                 case "--info", "--viewMeta": infoOnly = true; continue
+                case "--trash": trashSources = true; continue
                 case "--original": mode = .original; continue
                 case "-o", "--output":
                     guard let name = it.next(), !name.isEmpty else { err("请在 \(arg) 后提供输出目录。\n"); return 2 }
@@ -55,6 +59,10 @@ enum Command {
             inputs.append(URL(fileURLWithPath: (arg as NSString).expandingTildeInPath))
         }
         guard !inputs.isEmpty else { print(usage); return 2 }
+        if infoOnly && trashSources {
+            err("--info 只读取信息，不能与 --trash 一起使用。\n")
+            return 2
+        }
         let stop = StopToken()
         let events = [SIGINT, SIGTERM].map { number -> DispatchSourceSignal in
             signal(number, SIG_IGN)
@@ -66,6 +74,7 @@ enum Command {
         defer { events.forEach { $0.cancel() } }
         let scan = ScanResult.scan(inputs, stop: stop)
         for warning in scan.errors { err("跳过  \(warning)\n") }
+        var trash = SourceTrash()
         var count = 0
         var errors = scan.errors.count
         for (index, job) in scan.jobs.enumerated() {
@@ -85,6 +94,7 @@ enum Command {
                         }
                     }
                     if interactive { err("\r\u{1B}[2K") }
+                    if trashSources { trash.enqueue(job, result: value, index: index) }
                     print("  \(value.summary)\n  → \(value.url.path)")
                 }
                 count += 1
@@ -95,8 +105,14 @@ enum Command {
                 errors += 1
             }
         }
+        let cleanup = trash.finish(stop: stop) { _, source, error in
+            if let error { err("  未移到废纸篓  \(source.path)  \(error)\n") }
+        }
+        if trashSources {
+            print("已移到废纸篓 \(cleanup.moved) 个 EV4 原文件，移动失败 \(cleanup.failed) 个。")
+        }
         if stop.isStopped { err("\n已停止，完成 \(count) 个文件。\n"); return 130 }
         print("完成 \(count) 个，失败或跳过 \(errors) 个。")
-        return (errors == 0 && count > 0) ? 0 : 1
+        return (errors == 0 && cleanup.failed == 0 && count > 0) ? 0 : 1
     }
 }
