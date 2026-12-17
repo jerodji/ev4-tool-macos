@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline integration tests with tiny, generated audio/video and artificial EV4 records."""
+"""Offline integration tests with generated audio/video and artificial EV4/EV4A records."""
 import ctypes
 import hashlib
 import json
@@ -32,7 +32,7 @@ else:
 encrypt = ctypes.CDLL("/usr/lib/libSystem.B.dylib").CCCrypt
 
 def ecb(data, key):
-    assert len(key) == 16 and len(data) % 16 == 0
+    assert len(key) in (16, 32) and len(data) % 16 == 0
     buffer = ctypes.create_string_buffer(len(data) + 16)
     length = ctypes.c_size_t()
     assert encrypt(0, 0, 2, key, len(key), None, data, len(data), buffer, len(buffer),
@@ -99,6 +99,30 @@ def fixture(media, kind=4, version=102):
     return b"".join(wrap_block(media[i:i+n], kind, text, version)
                     for i in range(0, len(media), n)) + record
 
+# Synthetic mode 110 vectors, independent of the Swift implementation.
+# No course files, activation codes or user parameters are used by these tests.
+def fixture_ev4a(media, params, mode=110, record=None):
+    master = bytes.fromhex(params["master"])
+    media += b"\x92" * (-len(media) % 16)
+    payload = bytearray()
+    for index, start in enumerate(range(0, len(media), 262144), start=1):
+        value = sum(struct.unpack("32b", master))
+        for op in params["operations"]:
+            value = ctypes.c_int32({"+": value + index + 1, "-": value + 2 - index,
+                                    "*": value * index + 3, "/": int(value / index) + 4}[op]).value
+        if master == b"0123456789abcdef" * 2 and params["operations"] == "+-*/":
+            # Independent public test vector in evplayer-unlocker/selftest.py.
+            assert value == 2251 + 3 // index
+        key = hashlib.md5(master + f"-{value}".encode()).hexdigest().encode()
+        payload += ecb(media[start:start + 262144], key)
+    if record is None:
+        record = json.dumps({"type": "ev4a", "course_name": "测试\n课程", "cover_image": "dummy"},
+                            ensure_ascii=False).encode()
+    trailer = bytearray(256)
+    for offset, value in [(100, 2021), (150, mode), (200, len(record))]:
+        struct.pack_into("<I", trailer, offset, value)
+    return bytes(payload) + record + trailer
+
 def command(*args, status=0):
     result = subprocess.run([cli, *args], text=True, capture_output=True,
                             env=cli_env, timeout=45)
@@ -121,14 +145,83 @@ def verify_mp4(file):
     assert streams == {"aac", "h264"}, streams
     subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-xerror", "-i", file, "-f", "null", "-"], check=True)
 
+def check_ev4a(tmp, movie):
+    folder = tmp / "混合输入"
+    child = folder / "多层 目录"
+    child.mkdir(parents=True)
+    source = child / "演示.Ev4A"
+    legacy = folder / "普通.ev4"
+    legacy.write_bytes(fixture(movie))
+    params = {"master": bytes(range(160, 192)).hex(), "operations": "+-*/" + "*" * 16}
+    config = tmp / "测试.ev4a.json"
+    config.write_text(json.dumps(params))
+    encoded = fixture_ev4a(movie, params)
+    source.write_bytes(encoded)
+    dest = source.with_suffix(".mp4")
+    (child / "._丢弃.ev4a").write_bytes(b"ignored")
+    (child / "跳过链接.ev4a").symlink_to(source)
+    assert "--ev4a-params" in command("--help")
+    command("--ev4a-params", status=2)
+    info = command("--info", folder, source)
+    assert "读取 2 个" in info and "模式 110" in info and "测试课程" in info, info
+    assert not list(folder.rglob("*.mp4"))
+    log = command(folder, status=1)
+    assert "新转换 1 个" in log and "失败 1 个" in log, log
+    assert legacy.with_suffix(".mp4").read_bytes() == movie and not dest.exists()
+    assert "新转换 1 个" in command("--ev4a-params", config, folder, source)
+    assert dest.read_bytes() == movie and source.read_bytes() == encoded
+    verify_mp4(dest)
+    assert "已跳过 1 个" in command("--ev4a-params", config, source)
+    assert "已跳过 1 个" in command("--original", "--ev4a-params", config, source)
+    dest.write_bytes(b"partial")
+    assert "重新转换 1 个" in command("--ev4a-params", config, source)
+    assert dest.read_bytes() == movie
+    other = tmp / "授权输出"
+    command("--original", "-o", other, "--ev4a-params", config, folder)
+    assert (other / source.relative_to(tmp).with_suffix(".mp4")).read_bytes() == movie
+    print("通过  EV4A 模式 110 跨块、混合扫描、缺参数继续 EV4、逐字节还原、完整解码、跳过与修复")
+
+    invalid = tmp / "无效参数.json"
+    for body in ["no JSON", "a" * 4097, json.dumps({**params, "master": "00" * 32}),
+                 json.dumps({**params, "operations": "bad"}), json.dumps({**params, "master": "zz" * 32})]:
+        invalid.write_text(body)
+        run = subprocess.run([cli, "--ev4a-params", invalid, "--trash", source],
+                             env=cli_env, capture_output=True, text=True, timeout=15)
+        assert run.returncode == 1 and params["master"] not in run.stderr + run.stdout
+        assert source.read_bytes() == encoded and dest.read_bytes() == movie
+    command("--trash", source, status=1)
+    assert source.read_bytes() == encoded
+    bad = tmp / "损坏.ev4a"
+    bad.with_suffix(".mp4").write_bytes(b"keep")
+    unknown = fixture_ev4a(movie, params, mode=111)
+    bad.write_bytes(unknown)
+    assert "模式 111" in command("--info", bad)
+    for body in [unknown, b"tiny", encoded[:-1],
+                 encoded[:-56] + b"\xff"*4 + encoded[-52:], fixture_ev4a(movie, params, record=b'{}'),
+                 fixture_ev4a(movie, params, record=b'{"type":"ev4"}'),
+                 fixture_ev4a(movie[:500], params), fixture_ev4a(movie[:32] + bytes(64), params),
+                 fixture_ev4a(movie + struct.pack(">I4s", 0, b"mdat"), params)]:
+        bad.write_bytes(body)
+        command("--ev4a-params", config, "--trash", bad, status=1)
+        assert bad.read_bytes() == body and bad.with_suffix(".mp4").read_bytes() == b"keep"
+    assert not list(tmp.rglob(".ev4-*"))
+    print("通过  EV4A 参数缺失或不匹配、未知模式、尾部越界、损坏 MP4，均保留源文件和已有结果")
+    if not standalone and len(sys.argv) == 2:
+        subprocess.run([sys.argv[1], "--ev4a-test", source, config, tmp / "界面输出"],
+                       check=True, timeout=30)
+        assert (tmp / "界面输出" / dest.name).read_bytes() == movie
+
 def check_trash(tmp, payload, gui=None):
     # Opt-in only. Recover just our uniquely named fixtures after checking the system Trash.
     folder = tmp / ("界面批次" if gui else "命令行批次")
     nested = folder / "第二层" / "第三层"
     nested.mkdir(parents=True)
-    sources = [parent / f"EV4-test-{uuid.uuid4().hex}.Ev4" for parent in (folder, nested)]
-    for source in sources:
-        source.write_bytes(fixture(payload))
+    sources = [folder / f"EV4-test-{uuid.uuid4().hex}.Ev4", nested / f"EV4-test-{uuid.uuid4().hex}.EV4A"]
+    sources[0].write_bytes(fixture(payload))
+    params = {"master": (b"0123456789abcdef" * 2).hex(), "operations": "+-*/"}
+    config = tmp / "公开测试.ev4a.json"
+    config.write_text(json.dumps(params))
+    sources[1].write_bytes(fixture_ev4a(payload, params))
     before = [digest(source) for source in sources]
     broken = nested / "损坏.ev4"
     broken.write_bytes(b"broken")
@@ -143,9 +236,9 @@ def check_trash(tmp, payload, gui=None):
     broken.with_suffix(".mp4").write_bytes(payload)  # A namesake must not excuse a broken EV4.
     try:
         if gui:
-            subprocess.run([gui, "--trash-test", folder], check=True, timeout=30)
+            subprocess.run([gui, "--trash-test", folder, config], check=True, timeout=30)
         else:
-            log = command("--trash", folder, sources[0], status=1)
+            log = command("--trash", "--ev4a-params", config, folder, sources[0], status=1)
             assert "已移到废纸篓 2 个" in log and "已跳过 1 个" in log and "重新转换 1 个" in log, log
         for source in sources:
             assert not source.exists()
@@ -171,6 +264,7 @@ def check(tmp):
     original = write_video(tmp / "video.mp4")
     ext = 1048576 + 29 - len(original)
     movie = original + struct.pack(">I4s", ext, b"free") + bytes(ext - 8)
+    check_ev4a(tmp, movie)
     examples = []
     for i, v in [(1, 101), (2, 102), (3, 102), (4, 100), (4, 102), (4, 103)]:
         source = (child if i > 1 else src) / f"测试 {i}-{v}.EV4"
@@ -341,10 +435,10 @@ def check(tmp):
     print("通过  转码中停止、取消后清理、源文件校验")
     real_trash = os.environ.get("EV4_TEST_TRASH") == "1"
     if real_trash:
-        check_trash(tmp, original)
+        check_trash(tmp, movie)
     if not standalone and len(sys.argv) == 2:
         if real_trash:
-            check_trash(tmp, original, sys.argv[1])
+            check_trash(tmp, movie, sys.argv[1])
         subprocess.run([sys.argv[1], old, broken, out], check=True, timeout=30)
 
 if __name__ == "__main__":

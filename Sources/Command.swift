@@ -13,19 +13,23 @@ enum Command {
 
     \(invocation) [选项] 路径 [更多路径 …]
 
-    可直接将 .ev4 文件或文件夹拖进终端，文件夹会递归扫描。
-    默认保留 EV4。已验证的完整 MP4 自动跳过，损坏的 MP4 重新转换后替换。
+    可拖入 .ev4、.ev4a 文件或文件夹，文件夹会递归扫描。
+    EV4A 仅支持模式 110 的 MP4，转换需授权参数，--info 无需参数。
+    默认保留原文件。已验证的完整 MP4 自动跳过，损坏的 MP4 重新转换后替换。
     同名但内容不同的视频会保留，新结果自动加编号。
 
-      -o, --output 目录       指定保存目录，默认与每个 EV4 源文件同目录
-          --trash             仅将已成功转换或已核实跳过的 EV4 移到废纸篓
+      -o, --output 目录       指定保存目录，默认与每个源文件同目录
+          --ev4a-params 文件  指定 EV4A 授权参数 JSON 文件（不接受播放激活码）
+          --trash             仅将已成功转换或已核实跳过的原文件移到废纸篓
           --original          保留原始容器及编码，如 WMV
-          --info, --viewMeta  仅读取版本、类型、尺寸、时长和大小
+          --info, --viewMeta  仅读取文件信息，EV4A 显示模式、课程名及媒体大小
       -h, --help              查看帮助
           --                  后续参数均作为路径处理
 
     示例
       \(invocation) "/路径/第一讲.ev4"
+      \(invocation) --info "/路径/第二讲.ev4a"
+      \(invocation) --ev4a-params "/路径/课程.ev4a.json" "/路径/第二讲.ev4a"
       \(invocation) "/路径/课程文件夹"
       \(invocation) --trash "/路径/课程文件夹"
       \(invocation) --original -o "./原格式" "/路径/第一讲.ev4"
@@ -36,7 +40,7 @@ enum Command {
         var mode = OutputMode.mp4
         var infoOnly = false, pathsOnly = false
         var trashSources = false
-        var output: URL?
+        var output: URL?, ev4aParams: URL?
         var inputs = [URL]()
         let interactive = isatty(STDERR_FILENO) != 0
         var it = args.makeIterator()
@@ -48,6 +52,11 @@ enum Command {
                 case "--info", "--viewMeta": infoOnly = true; continue
                 case "--trash": trashSources = true; continue
                 case "--original": mode = .original; continue
+                case "--ev4a-params":
+                    guard ev4aParams == nil, let name = it.next(), !name.isEmpty, !name.hasPrefix("-")
+                    else { err("请在 --ev4a-params 后指定一个参数文件路径。\n"); return 2 }
+                    ev4aParams = URL(fileURLWithPath: (name as NSString).expandingTildeInPath)
+                    continue
                 case "-o", "--output":
                     guard let name = it.next(), !name.isEmpty else { err("请在 \(arg) 后提供输出目录。\n"); return 2 }
                     output = URL(fileURLWithPath: (name as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
@@ -84,10 +93,11 @@ enum Command {
             fflush(stdout)
             do {
                 if infoOnly {
-                    print("  \(try EV4Reader(url: job.source).info.summary)")
+                    print("  \(try job.infoSummary())")
                 } else {
                     var last = -1
-                    let value = try Converter.convert(job, output: output, mode: mode, stop: stop) { update in
+                    let value = try Converter.convert(job, output: output, mode: mode, stop: stop,
+                                                      ev4aParams: ev4aParams) { update in
                         let percent = Int(update.fraction * 100)
                         if interactive && percent != last {
                             err("\r  \(String(format: "%3d", percent))%  \(update.text)                ")
@@ -112,7 +122,7 @@ enum Command {
             if let error { err("  未移到废纸篓  \(source.path)  \(error)\n") }
         }
         if trashSources {
-            print("已移到废纸篓 \(cleanup.moved) 个 EV4 原文件，移动失败 \(cleanup.failed) 个。")
+            print("已移到废纸篓 \(cleanup.moved) 个原文件，移动失败 \(cleanup.failed) 个。")
         }
         if stop.isStopped { err("\n已停止，完成 \(count) 个文件。\n"); return 130 }
         if infoOnly {

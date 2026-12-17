@@ -30,10 +30,34 @@ struct QueueCheck {
         let arguments = CommandLine.arguments
         let model = QueueModel()
         precondition(model.output == nil && model.keepSources)
+        if arguments[1] == "--ev4a-test" {
+            let file = URL(fileURLWithPath: arguments[2])
+            model.add([file, file])
+            try await wait(model)
+            precondition(model.pending == 1 && model.hasPendingEV4A)
+            precondition(model.items[0].status.contains("模式 110"))
+            try layout(model, name: "EV4A")
+            model.output = URL(fileURLWithPath: arguments[4], isDirectory: true)
+            model.keepSources = false
+            model.start()
+            try await wait(model)
+            precondition(model.finished == 0 && model.keepSources && model.items[0].failure != nil)
+            precondition(FileManager.default.fileExists(atPath: file.path))
+            precondition(!FileManager.default.fileExists(atPath: arguments[4]))
+            model.ev4aParams = URL(fileURLWithPath: arguments[3])
+            try layout(model, name: "EV4ARetry")
+            model.start()
+            try await wait(model)
+            precondition(model.finished == 1 && !model.hasPendingEV4A && model.ev4aParams == nil)
+            precondition(model.items[0].result?.action == .converted)
+            print("通过  界面 EV4A 信息、缺参数保留源文件、选择参数后重试")
+            return
+        }
         if arguments[1] == "--trash-test" {
             model.add([URL(fileURLWithPath: arguments[2], isDirectory: true)])
             try await wait(model)
-            precondition(model.pending == 3)
+            precondition(model.pending == 3 && model.hasPendingEV4A)
+            model.ev4aParams = URL(fileURLWithPath: arguments[3])
             model.keepSources = false
             try layout(model, name: "Trash")
             model.start()

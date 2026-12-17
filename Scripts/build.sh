@@ -37,6 +37,7 @@ else
     echo "首次构建需要已安装的 Homebrew ffmpeg 和 ffprobe。"
     exit 1
 fi
+cp Resources/EV4A-LICENSE.txt "$bundle/Contents/Resources/Notices/"
 codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict --verbose=1 "$bundle"
 "$bundle/Contents/MacOS/EV4Tool" --cli --help >/dev/null

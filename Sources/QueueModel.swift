@@ -17,6 +17,7 @@ final class QueueModel: ObservableObject {
     @Published var items: [QueueItem] = []
     @Published var mode = OutputMode.mp4
     @Published var output: URL?
+    @Published var ev4aParams: URL?
     @Published var keepSources = true
     @Published var movingSources = false
     @Published var message: String?
@@ -30,19 +31,31 @@ final class QueueModel: ObservableObject {
     var busy: Bool { scanning || running }
     var finished: Int { items.filter { $0.result != nil }.count }
     var pending: Int { items.count - finished }
+    var hasPendingEV4A: Bool { items.contains { $0.job.isEV4A && $0.result == nil } }
     var active: QueueItem? { items.first { $0.processing } }
 
     func pick() {
         guard !busy else { return }
         let panel = NSOpenPanel()
-        panel.title = "选择 EV4 文件或文件夹"
+        panel.title = "选择 EV4、EV4A 文件或文件夹"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [UTType(filenameExtension: "ev4") ?? .data, .folder]
+        panel.allowedContentTypes = InputFormat.allCases.compactMap { UTType(filenameExtension: $0.rawValue) } + [.folder]
         panel.prompt = "添加"
         panel.begin { [weak self] response in
             if response == .OK { self?.add(panel.urls) }
+        }
+    }
+
+    func pickEV4AParams() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择 EV4A 授权转换参数"
+        panel.message = "请选择与课程匹配的参数 JSON 文件。播放激活码无法直接用于转换。"
+        panel.allowedContentTypes = [.json]
+        panel.begin { [weak self] response in
+            if response == .OK { self?.ev4aParams = panel.url }
         }
     }
 
@@ -64,7 +77,7 @@ final class QueueModel: ObservableObject {
         let lastResult = items.last { $0.result != nil }?.result?.url
         guard let folder = output ?? lastResult?.deletingLastPathComponent()
                 ?? items.first?.job.source.deletingLastPathComponent() else {
-            message = "转换结果默认保存在每个 EV4 原文件所在的文件夹。"
+            message = "转换结果默认保存在每个原文件所在的文件夹。"
             return
         }
         if !NSWorkspace.shared.open(folder) { message = "无法在访达中打开输出目录。" }
@@ -79,11 +92,19 @@ final class QueueModel: ObservableObject {
         stopToken = token
         DispatchQueue.global(qos: .userInitiated).async {
             let found = ScanResult.scan(urls, stop: token)
+            let scanned = found.jobs.map { job -> QueueItem in
+                var item = QueueItem(job: job)
+                if job.isEV4A && !token.isStopped {
+                    do { item.status = try job.infoSummary() }
+                    catch { item.status = error.localizedDescription }
+                }
+                return item
+            }
             DispatchQueue.main.async {
                 if !token.isStopped {
                     let ids = Set(self.items.map(\.id))
-                    let added = found.jobs.filter { !ids.contains($0.id) }
-                    self.items += added.map { QueueItem(job: $0) }
+                    let added = scanned.filter { !ids.contains($0.id) }
+                    self.items += added
                     if !found.errors.isEmpty {
                         let extra = found.errors.count > 4 ? "\n另有 \(found.errors.count - 4) 个路径无法添加。" : ""
                         self.message = found.errors.prefix(4).joined(separator: "\n") + extra
@@ -99,12 +120,14 @@ final class QueueModel: ObservableObject {
     func remove(_ id: String) {
         guard !busy else { return }
         items.removeAll { $0.id == id }
+        if !hasPendingEV4A { ev4aParams = nil }
         note = ""
     }
 
     func clear() {
         guard !busy else { return }
         items.removeAll()
+        ev4aParams = nil
         note = ""
     }
 
@@ -127,6 +150,7 @@ final class QueueModel: ObservableObject {
     func start() {
         guard !busy, pending > 0 else { return }
         let token = StopToken(), target = output, format = mode
+        let params = ev4aParams
         let trashSources = !keepSources
         let tasks = items.indices.filter { items[$0].result == nil }.map { ($0, items[$0].job) }
         for (index, job) in tasks { items[index] = QueueItem(job: job) }
@@ -143,7 +167,8 @@ final class QueueModel: ObservableObject {
                     self.items[index].status = "正在读取文件"
                 }
                 do {
-                    let result = try Converter.convert(job, output: target, mode: format, stop: token) { update in
+                    let result = try Converter.convert(job, output: target, mode: format, stop: token,
+                                                       ev4aParams: params) { update in
                         DispatchQueue.main.async {
                             self.items[index].fraction = update.fraction
                             self.items[index].status = update.text
@@ -198,6 +223,7 @@ final class QueueModel: ObservableObject {
                 + (cleanup.failed == 0 ? "" : "，移动失败 \(cleanup.failed)")
             DispatchQueue.main.async {
                 self.keepSources = true
+                if !self.hasPendingEV4A { self.ev4aParams = nil }
                 self.movingSources = false
                 self.note = finalNote
                 self.endWork()

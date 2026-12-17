@@ -1,6 +1,16 @@
 import Foundation
 import Darwin
 
+protocol MediaReader {
+    func extract(to url: URL, check: () throws -> Void, progress: (Double) -> Void) throws
+}
+
+enum InputFormat: String, CaseIterable {
+    case ev4, ev4a
+
+    init?(_ url: URL) { self.init(rawValue: url.pathExtension.lowercased()) }
+}
+
 enum OutputMode: String, CaseIterable {
     case mp4 = "兼容 MP4"
     case original = "保留原格式"
@@ -69,6 +79,11 @@ struct Job: Identifiable, Equatable {
     let subfolders: [String]
     let sourceVersion: FileVersion?
     var id: String { source.path }
+    var isEV4A: Bool { InputFormat(source) == .ev4a }
+    func infoSummary() throws -> String {
+        if isEV4A { return try EV4AInfo.read(source).summary }
+        return try EV4Reader(url: source).info.summary
+    }
     var displayName: String { (subfolders + [source.lastPathComponent]).joined(separator: "/") }
     func directory(in output: URL) -> URL {
         subfolders.reduce(output) { $0.appendingPathComponent($1, isDirectory: true) }
@@ -113,21 +128,21 @@ struct ScanResult {
                             walk.skipDescendants()
                             continue
                         }
-                        guard !name.hasPrefix("._"), file.pathExtension.lowercased() == "ev4" else { continue }
+                        guard !name.hasPrefix("._"), InputFormat(file) != nil else { continue }
                         do {
                             let items = try file.resourceValues(forKeys: Set(keys))
                             if items.isRegularFile == true && items.isSymbolicLink != true { found.append(file) }
                         } catch { result.errors.append("\(file.lastPathComponent) · \(error.localizedDescription)") }
                     }
-                    if found.isEmpty && !stop.isStopped { throw ToolError("文件夹及其子目录中没有找到 .ev4 文件。") }
+                    if found.isEmpty && !stop.isStopped { throw ToolError("文件夹及其子目录中没有找到 .ev4 或 .ev4a 文件。") }
                     for url in found.sorted(by: { $0.path.localizedStandardCompare($1.path) == .orderedAscending }) {
                         let tail = Array(url.deletingLastPathComponent().pathComponents.dropFirst(prefix))
                         include(url, folders: label + tail)
                     }
-                } else if props.isRegularFile == true && root.pathExtension.lowercased() == "ev4" {
+                } else if props.isRegularFile == true && InputFormat(root) != nil {
                     include(root, folders: [])
                 } else {
-                    throw ToolError("请选择 .ev4 文件或包含它的文件夹。")
+                    throw ToolError("请选择 .ev4、.ev4a 文件或包含它们的文件夹。")
                 }
             } catch { result.errors.append("\(supplied.lastPathComponent) · \(error.localizedDescription)") }
         }
@@ -189,14 +204,19 @@ struct SourceTrash {
 /// Use a fresh, private staging directory on the destination volume. A rename
 /// with RENAME_EXCL creates new files. Only confirmed failed MP4s can be replaced.
 enum Converter {
-    static func convert(_ job: Job, output: URL?, mode: OutputMode, stop: StopToken,
+    static func convert(_ job: Job, output: URL?, mode: OutputMode, stop: StopToken, ev4aParams: URL? = nil,
                         notify: (Update) -> Void) throws -> Completed {
         try stop.check()
         let fm = FileManager.default
         guard let source = job.sourceVersion, FileVersion(job.source) == source else {
             throw ToolError("原文件已变化或无法访问，请重新添加。")
         }
-        let reader = try EV4Reader(url: job.source)
+        let reader: any MediaReader
+        if job.isEV4A {
+            reader = try EV4AReader(url: job.source, parameters: ev4aParams)
+        } else {
+            reader = try EV4Reader(url: job.source)
+        }
         let base = job.source.deletingPathExtension().lastPathComponent
         let dir: URL
         if let output {
@@ -235,6 +255,10 @@ enum Converter {
         if mode == .original {
             candidates = try ExistingOutput.candidates(in: dir, base: base, ext: original.fileExtension, stop: stop)
         }
+        // With an external key, the first block alone cannot establish that all
+        // subsequent blocks decode. Validate before accepting an older namesake.
+        let checkedSource = job.isEV4A && !candidates.isEmpty
+        if checkedSource { try media.verifyPlayback(raw) }
         var repair: ExistingOutput?
         for candidate in candidates {
             try stop.check()
@@ -265,7 +289,7 @@ enum Converter {
             finalMedia = result
         }
         notify(Update(0.99, "检查完整音视频"))
-        try media.verifyPlayback(file)
+        if file != raw || !checkedSource { try media.verifyPlayback(file) }
         try stop.check()
         guard let savedVersion = FileVersion(file), FileVersion(job.source) == source else {
             throw ToolError("转换期间文件发生变化，未保存结果。")

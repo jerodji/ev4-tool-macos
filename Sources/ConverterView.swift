@@ -57,7 +57,7 @@ struct ConverterView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("EV4 转换器").font(.system(size: 22, weight: .bold))
                 if model.items.isEmpty {
-                    Text("将本地 EV4 视频转换为 MP4").font(.callout).foregroundStyle(.secondary)
+                    Text("将本地 EV4、EV4A 视频转换为 MP4").font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text("共 \(model.items.count) 个文件  ·  已处理 \(model.finished) 个")
                         .font(.callout).foregroundStyle(.secondary)
@@ -80,17 +80,17 @@ struct ConverterView: View {
         VStack(spacing: 0) {
             if model.scanning {
                 ProgressView().controlSize(.regular)
-                Text("正在查找 EV4 视频…").padding(.top, 16)
+                Text("正在查找 EV4、EV4A 视频…").padding(.top, 16)
             } else {
                 Image(systemName: targeted ? "tray.and.arrow.down.fill" : "film.stack")
                     .font(.system(size: 40, weight: .medium))
                     .foregroundStyle(LinearGradient(colors: [mintBlue, ocean], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(height: 54)
                     .accessibilityHidden(true)
-                Text(targeted ? "松开即可添加" : "拖入 EV4 文件或文件夹")
+                Text(targeted ? "松开即可添加" : "拖入 EV4、EV4A 文件或文件夹")
                     .font(.system(size: 18, weight: .semibold))
                     .padding(.top, 10)
-                Text("可以一次选择多个文件，文件夹会自动包含子目录。")
+                Text("自动扫描子目录。EV4A 仅支持模式 110，转换需授权参数。")
                     .font(.callout).foregroundStyle(.secondary).padding(.top, 6)
                 Button(action: model.pick) { Label("选择文件或文件夹", systemImage: "folder") }
                     .controlSize(.large).buttonStyle(.borderedProminent).tint(ocean).padding(.top, 17)
@@ -166,6 +166,23 @@ struct ConverterView: View {
 
     private var options: some View {
         VStack(alignment: .leading, spacing: 13) {
+            if model.hasPendingEV4A {
+                HStack(spacing: 14) {
+                    Text("EV4A 参数").fontWeight(.medium)
+                    if let params = model.ev4aParams {
+                        Label(params.lastPathComponent, systemImage: "key.fill")
+                            .lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Button("移除") { model.ev4aParams = nil }
+                    } else {
+                        Text("需课程方授权的 JSON 文件，不影响普通 EV4 转换")
+                            .font(.callout).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                    }
+                    Button(model.ev4aParams == nil ? "选择参数文件…" : "更改参数…", action: model.pickEV4AParams)
+                }
+                .disabled(model.busy)
+            }
             HStack(spacing: 14) {
                 Text("输出格式").fontWeight(.medium)
                 Picker("输出格式", selection: $model.mode) {
@@ -187,7 +204,7 @@ struct ConverterView: View {
                     Spacer(minLength: 6)
                     Button("恢复同目录") { model.output = nil }.disabled(model.busy)
                 } else {
-                    Label("与各 EV4 原文件同目录", systemImage: "folder")
+                    Label("与各原文件同目录", systemImage: "folder")
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 6)
                 }
@@ -195,7 +212,7 @@ struct ConverterView: View {
             }
             HStack(spacing: 14) {
                 Text("原始文件").fontWeight(.medium)
-                Toggle("保留 EV4 原文件", isOn: $model.keepSources)
+                Toggle("保留原文件", isOn: $model.keepSources)
                     .toggleStyle(.checkbox).disabled(model.busy)
                 Spacer(minLength: 0)
                 if model.keepSources {

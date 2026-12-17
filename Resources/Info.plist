@@ -24,6 +24,12 @@
             <key>LSItemContentTypes</key><array><string>local.ev4tool.video</string></array>
         </dict>
         <dict>
+            <key>CFBundleTypeName</key><string>EV4A 视频</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>local.ev4tool.ev4a</string></array>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key><string>文件夹</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>None</string>
@@ -38,6 +44,13 @@
             <key>UTTypeConformsTo</key><array><string>public.data</string></array>
             <key>UTTypeTagSpecification</key>
             <dict><key>public.filename-extension</key><array><string>ev4</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>local.ev4tool.ev4a</string>
+            <key>UTTypeDescription</key><string>EV4A 视频</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>ev4a</string></array></dict>
         </dict>
     </array>
 </dict>

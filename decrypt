@@ -1,4 +1,0 @@
-#!/bin/sh
-set -eu
-base=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
-exec "$base/EV4 转换器.app/Contents/MacOS/EV4Tool" --cli "$@"

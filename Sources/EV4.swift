@@ -7,7 +7,7 @@ struct ToolError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private extension Data {
+extension Data {
     func unsignedBE32(at index: Int) -> Int {
         self[index..<(index + 4)].reduce(0) { ($0 << 8) | Int($1) }
     }
@@ -53,7 +53,8 @@ enum EV4Format {
     }
 
     static func decryptAES(_ data: Data, key: [UInt8]) throws -> Data {
-        guard key.count == kCCKeySizeAES128, !data.isEmpty, data.count % kCCBlockSizeAES128 == 0 else {
+        guard key.count == kCCKeySizeAES128 || key.count == kCCKeySizeAES256,
+              !data.isEmpty, data.count % kCCBlockSizeAES128 == 0 else {
             throw ToolError("EV4 数据块长度异常。")
         }
         let length = data.count
@@ -211,7 +212,7 @@ extension FileHandle {
     }
 }
 
-final class EV4Reader {
+final class EV4Reader: MediaReader {
     let info: EV4Info
     private let input: FileHandle
     private let key: [UInt8]

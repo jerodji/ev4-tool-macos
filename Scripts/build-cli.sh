@@ -12,7 +12,7 @@ export SWIFT_MODULECACHE_PATH="$scratch/Modules"
 
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O -whole-module-optimization \
     -D EV4_STANDALONE_CLI -module-name EV4CLI \
-    Sources/CLI/main.swift Sources/Command.swift Sources/EV4.swift Sources/Jobs.swift Sources/ExistingOutput.swift Sources/Media.swift \
+    Sources/CLI/main.swift Sources/Command.swift Sources/EV4.swift Sources/EV4A.swift Sources/Jobs.swift Sources/ExistingOutput.swift Sources/Media.swift \
     -o "$scratch/decrypt"
 
 "$scratch/decrypt" --help >/dev/null
