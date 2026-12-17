@@ -45,10 +45,10 @@ final class StopToken: @unchecked Sendable {
 }
 
 // A batch can run for hours. Never trash a new or edited file at a queued path.
-struct FileVersion: Equatable {
+struct FileVersion: Equatable, Codable {
     private let device: dev_t
     private let inode: ino_t
-    private let size: off_t
+    let size: off_t
     private let modified: time_t
     private let nanoseconds: Int
 
@@ -145,9 +145,11 @@ struct Update {
 }
 
 struct Completed {
+    enum Action { case converted, repaired, skipped }
     let url: URL
     let summary: String
     let savedVersion: FileVersion?
+    var action: Action = .converted
 }
 
 /// Only enqueue successful conversions. Never rescan a directory to decide what to move.
@@ -185,13 +187,17 @@ struct SourceTrash {
 }
 
 /// Use a fresh, private staging directory on the destination volume. A rename
-/// with RENAME_EXCL publishes only a completed file and never replaces a user file.
+/// with RENAME_EXCL creates new files. Only confirmed failed MP4s can be replaced.
 enum Converter {
     static func convert(_ job: Job, output: URL?, mode: OutputMode, stop: StopToken,
                         notify: (Update) -> Void) throws -> Completed {
         try stop.check()
         let fm = FileManager.default
+        guard let source = job.sourceVersion, FileVersion(job.source) == source else {
+            throw ToolError("原文件已变化或无法访问，请重新添加。")
+        }
         let reader = try EV4Reader(url: job.source)
+        let base = job.source.deletingPathExtension().lastPathComponent
         let dir: URL
         if let output {
             dir = job.directory(in: output)
@@ -201,13 +207,18 @@ enum Converter {
             else { throw ToolError("输出子目录包含指向外部的符号链接，已跳过。") }
         } else {
             dir = job.source.deletingLastPathComponent()
-            guard fm.isWritableFile(atPath: dir.path) else {
-                throw ToolError("源文件所在目录不可写，请更改保存位置或用 -o 指定可写目录。")
-            }
+        }
+        var candidates = mode == .mp4 ? try ExistingOutput.candidates(in: dir, base: base, ext: "mp4", stop: stop) : []
+        if let match = candidates.first(where: { $0.isVerified(for: job) }) {
+            return try match.skipped(job)
+        }
+        guard fm.isWritableFile(atPath: dir.path) else {
+            throw ToolError("保存目录不可写，请更改保存位置或用 -o 指定可写目录。")
         }
         let temp = dir.appendingPathComponent(".ev4-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: temp) }
+        var keepStaging = false
+        defer { if !keepStaging { try? fm.removeItem(at: temp) } }
         let raw = temp.appendingPathComponent("source.media")
         let movie = temp.appendingPathComponent("converted.mp4")
         let media = MediaTool(temp: temp, stop: stop)
@@ -221,6 +232,22 @@ enum Converter {
         }
         notify(Update(weight, "检查音视频"))
         let original = try media.probe(raw)
+        if mode == .original {
+            candidates = try ExistingOutput.candidates(in: dir, base: base, ext: original.fileExtension, stop: stop)
+        }
+        var repair: ExistingOutput?
+        for candidate in candidates {
+            try stop.check()
+            notify(Update(weight, "核对已有结果"))
+            switch try candidate.inspect(raw: raw, original: original, mode: mode, media: media) {
+            case .complete:
+                if mode == .mp4 { candidate.remember(job) }
+                return try candidate.skipped(job)
+            case .broken:
+                if repair == nil { repair = candidate }
+            case .unrelated: continue
+            }
+        }
         let file: URL, ext: String, finalMedia: MediaDetails
         if mode == .original || original.isNativeMP4 {
             file = raw
@@ -237,9 +264,37 @@ enum Converter {
             ext = "mp4"
             finalMedia = result
         }
+        notify(Update(0.99, "检查完整音视频"))
+        try media.verifyPlayback(file)
         try stop.check()
-        let savedVersion = FileVersion(file)
-        let base = job.source.deletingPathExtension().lastPathComponent
+        guard let savedVersion = FileVersion(file), FileVersion(job.source) == source else {
+            throw ToolError("转换期间文件发生变化，未保存结果。")
+        }
+        if mode == .mp4 {
+            ExistingOutput(url: file, version: savedVersion).remember(job)
+        }
+        if let repair {
+            // Swap only after the replacement is complete. The failed copy then lives
+            // in our private staging directory and is removed by normal cleanup.
+            guard FileVersion(repair.url) == repair.version else {
+                throw ToolError("待替换的 MP4 已变化，未覆盖，请重试。")
+            }
+            guard renamex_np(file.path, repair.url.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw ToolError("替换损坏的 MP4 失败，\(String(cString: strerror(errno)))。")
+            }
+            // A concurrent writer may have replaced the old file between lstat and swap.
+            guard FileVersion(file) == repair.version else {
+                if FileVersion(repair.url) == savedVersion,
+                   renamex_np(file.path, repair.url.path, UInt32(RENAME_SWAP)) == 0 {
+                    throw ToolError("MP4 在替换时发生变化，已恢复。")
+                }
+                keepStaging = true
+                throw ToolError("MP4 在替换时发生变化，已保留临时文件，请检查 \(temp.path)。")
+            }
+            notify(Update(1, "已重新转换"))
+            return Completed(url: repair.url, summary: "已重新转换  ·  " + finalMedia.summary,
+                             savedVersion: savedVersion, action: .repaired)
+        }
         for i in 1...10000 {
             let suffix = i == 1 ? "" : " (\(i))"
             let url = dir.appendingPathComponent(base + suffix + "." + ext)

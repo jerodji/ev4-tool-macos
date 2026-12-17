@@ -14,10 +14,11 @@ enum Command {
     \(invocation) [选项] 路径 [更多路径 …]
 
     可直接将 .ev4 文件或文件夹拖进终端，文件夹会递归扫描。
-    默认生成兼容 MP4，保留源文件。遇到同名文件自动加编号。
+    默认保留 EV4。已验证的完整 MP4 自动跳过，损坏的 MP4 重新转换后替换。
+    同名但内容不同的视频会保留，新结果自动加编号。
 
       -o, --output 目录       指定保存目录，默认与每个 EV4 源文件同目录
-          --trash             全部转换结束后，将成功项的 EV4 原文件移到废纸篓
+          --trash             仅将已成功转换或已核实跳过的 EV4 移到废纸篓
           --original          保留原始容器及编码，如 WMV
           --info, --viewMeta  仅读取版本、类型、尺寸、时长和大小
       -h, --help              查看帮助
@@ -75,7 +76,7 @@ enum Command {
         let scan = ScanResult.scan(inputs, stop: stop)
         for warning in scan.errors { err("跳过  \(warning)\n") }
         var trash = SourceTrash()
-        var count = 0
+        var count = 0, skipped = 0, repaired = 0
         var errors = scan.errors.count
         for (index, job) in scan.jobs.enumerated() {
             if stop.isStopped { break }
@@ -94,6 +95,8 @@ enum Command {
                         }
                     }
                     if interactive { err("\r\u{1B}[2K") }
+                    if value.action == .skipped { skipped += 1 }
+                    if value.action == .repaired { repaired += 1 }
                     if trashSources { trash.enqueue(job, result: value, index: index) }
                     print("  \(value.summary)\n  → \(value.url.path)")
                 }
@@ -112,7 +115,11 @@ enum Command {
             print("已移到废纸篓 \(cleanup.moved) 个 EV4 原文件，移动失败 \(cleanup.failed) 个。")
         }
         if stop.isStopped { err("\n已停止，完成 \(count) 个文件。\n"); return 130 }
-        print("完成 \(count) 个，失败或跳过 \(errors) 个。")
+        if infoOnly {
+            print("读取 \(count) 个，失败 \(errors) 个。")
+        } else {
+            print("新转换 \(count - skipped - repaired) 个，重新转换 \(repaired) 个，已跳过 \(skipped) 个，失败 \(errors) 个。")
+        }
         return (errors == 0 && cleanup.failed == 0 && count > 0) ? 0 : 1
     }
 }

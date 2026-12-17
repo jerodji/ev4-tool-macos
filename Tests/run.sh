@@ -14,7 +14,7 @@ cp Resources/Info.plist "$sandbox/Info.plist"
 cp "$base/Contents/Resources/EV4.icns" "$sandbox/Resources/"
 plutil -replace CFBundleIdentifier -string local.ev4tool.queuecheck "$sandbox/Info.plist"
 swiftc -swift-version 5 -target arm64-apple-macosx14.0 -O \
-   Sources/EV4.swift Sources/Jobs.swift Sources/Media.swift Sources/ConverterView.swift Sources/QueueModel.swift \
+   Sources/EV4.swift Sources/Jobs.swift Sources/ExistingOutput.swift Sources/Media.swift Sources/ConverterView.swift Sources/QueueModel.swift \
    Tests/QueueCheck.swift -o "$sandbox/MacOS/EV4Tool"
 python3 -B -u Tests/integration.py "$sandbox/MacOS/EV4Tool"
 if [[ "$#" -gt 0 ]]; then

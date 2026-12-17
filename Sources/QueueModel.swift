@@ -134,7 +134,7 @@ final class QueueModel: ObservableObject {
         running = true
         stopToken = token
         DispatchQueue.global(qos: .userInitiated).async {
-            var succeeded = 0, failed = 0
+            var succeeded = 0, failed = 0, skipped = 0, repaired = 0
             var trash = SourceTrash()
             for (index, job) in tasks {
                 if token.isStopped { break }
@@ -150,9 +150,12 @@ final class QueueModel: ObservableObject {
                         }
                     }
                     if trashSources { trash.enqueue(job, result: result, index: index) }
+                    if result.action == .skipped { skipped += 1 }
+                    if result.action == .repaired { repaired += 1 }
                     succeeded += 1
                     DispatchQueue.main.async {
                         self.items[index].processing = false
+                        self.items[index].fraction = 1
                         self.items[index].result = result
                         self.items[index].status = result.summary
                     }
@@ -187,10 +190,12 @@ final class QueueModel: ObservableObject {
                     }
                 }
             }
-            let finalNote = (token.isStopped ? "已停止  ·  " : "") + "本次完成 \(succeeded) 个"
-                + (failed == 0 ? "" : "，失败 \(failed) 个")
-                + (trashSources ? "，移到废纸篓 \(cleanup.moved) 个" : "")
-                + (cleanup.failed == 0 ? "" : "，移动失败 \(cleanup.failed) 个")
+            let finalNote = (token.isStopped ? "已停止  ·  " : "") + "新转换 \(succeeded - skipped - repaired)"
+                + (repaired == 0 ? "" : "，重转 \(repaired)")
+                + (skipped == 0 ? "" : "，跳过 \(skipped)")
+                + (failed == 0 ? "" : "，失败 \(failed)")
+                + (trashSources ? "，移到废纸篓 \(cleanup.moved)" : "")
+                + (cleanup.failed == 0 ? "" : "，移动失败 \(cleanup.failed)")
             DispatchQueue.main.async {
                 self.keepSources = true
                 self.movingSources = false

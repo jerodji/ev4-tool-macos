@@ -59,7 +59,7 @@ struct ConverterView: View {
                 if model.items.isEmpty {
                     Text("将本地 EV4 视频转换为 MP4").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Text("共 \(model.items.count) 个文件  ·  已完成 \(model.finished) 个")
+                    Text("共 \(model.items.count) 个文件  ·  已处理 \(model.finished) 个")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -121,6 +121,8 @@ struct ConverterView: View {
             Group {
                 if item.failure != nil {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                } else if item.result?.action == .skipped {
+                    Image(systemName: "forward.end.circle.fill").foregroundStyle(ocean)
                 } else if item.result != nil {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 } else if item.processing {
@@ -199,7 +201,7 @@ struct ConverterView: View {
                 if model.keepSources {
                     Text("取消勾选可在转换后移到废纸篓").font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Label("本批结束后，仅将成功项的原文件移到废纸篓", systemImage: "trash")
+                    Label("成功项和已核实跳过项的原文件将移到废纸篓", systemImage: "trash")
                         .font(.callout).foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.85)
                 }
             }
@@ -222,9 +224,9 @@ struct ConverterView: View {
                 Button("停止", action: model.stop).controlSize(.large).disabled(model.cancelling)
             } else {
                 if !model.note.isEmpty {
-                    Text(model.note).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Text(model.note).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(model.note)
                 } else {
-                    Label("同名结果自动编号，不覆盖已有文件", systemImage: "checkmark.shield")
+                    Label("自动跳过完整 MP4，损坏的 MP4 会重新转换", systemImage: "checkmark.shield")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()

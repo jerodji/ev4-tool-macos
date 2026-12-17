@@ -40,6 +40,8 @@ struct QueueCheck {
             try await wait(model)
             precondition(model.finished == 2 && model.pending == 1 && model.keepSources)
             precondition(model.items.filter { $0.status.contains("已移到废纸篓") }.count == 2)
+            precondition(model.items.filter { $0.result?.action == .skipped }.count == 1)
+            precondition(model.items.filter { $0.result?.action == .repaired }.count == 1)
             try layout(model, name: "TrashResult")
             return
         }
@@ -56,6 +58,7 @@ struct QueueCheck {
         precondition(model.finished == 1 && model.pending == 1)
         precondition(model.items[0].result?.url.pathExtension == "mp4" && model.items[1].failure != nil)
         precondition(model.items[0].result?.url.deletingLastPathComponent().path == good.deletingLastPathComponent().path)
+        precondition(model.items[0].result?.action == .skipped)
         precondition(FileManager.default.fileExists(atPath: good.path))
         try layout(model, name: "Result")
         model.remove(model.items[1].id)

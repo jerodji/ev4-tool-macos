@@ -136,17 +136,22 @@ def check_trash(tmp, payload, gui=None):
     other.write_bytes(b"keep")
     (folder / "链接.ev4").symlink_to(sources[1])
     existing = sources[0].with_suffix(".mp4")
-    existing.write_bytes(b"existing")
+    existing.write_bytes(payload)
+    before_mp4 = existing.stat()
+    partial = sources[1].with_suffix(".mp4")
+    partial.write_bytes(payload[:len(payload)//2])
+    broken.with_suffix(".mp4").write_bytes(payload)  # A namesake must not excuse a broken EV4.
     try:
         if gui:
             subprocess.run([gui, "--trash-test", folder], check=True, timeout=30)
         else:
             log = command("--trash", folder, sources[0], status=1)
-            assert "已移到废纸篓 2 个" in log, log
+            assert "已移到废纸篓 2 个" in log and "已跳过 1 个" in log and "重新转换 1 个" in log, log
         for source in sources:
             assert not source.exists()
-        assert existing.read_bytes() == b"existing"
-        assert sources[0].with_name(sources[0].stem + " (2).mp4").read_bytes() == payload
+        assert existing.read_bytes() == payload and existing.stat().st_ino == before_mp4.st_ino
+        assert existing.stat().st_mtime_ns == before_mp4.st_mtime_ns
+        assert not sources[0].with_name(sources[0].stem + " (2).mp4").exists()
         assert sources[1].with_suffix(".mp4").read_bytes() == payload
         assert broken.read_bytes() == b"broken" and other.read_bytes() == b"keep"
         assert (folder / "链接.ev4").is_symlink()
@@ -210,11 +215,18 @@ def check(tmp):
         assert source.with_suffix(".mp4").read_bytes() == movie
     assert len(list(src.rglob("*.mp4"))) == len(examples)
     first = examples[0].with_suffix(".mp4")
-    first.write_bytes(b"keep")
-    command(examples[0], examples[-1])
-    assert first.read_bytes() == b"keep"
-    for source in (examples[0], examples[-1]):
-        assert source.with_name(source.stem + " (2).mp4").read_bytes() == movie
+    before_mp4 = first.stat()
+    assert "已跳过 7 个" in command(src)
+    assert first.stat().st_ino == before_mp4.st_ino and first.stat().st_mtime_ns == before_mp4.st_mtime_ns
+    assert "已跳过 7 个" in command("-o", out, src)
+    first.write_bytes(b"")
+    last = examples[-1].with_suffix(".mp4")
+    last.write_bytes(movie[:128])
+    log = command(examples[0], examples[-1])
+    assert "重新转换 2 个" in log, log
+    assert first.read_bytes() == movie and last.read_bytes() == movie
+    assert len(list(src.rglob("*.mp4"))) == len(examples)
+    print("通过  同目录及指定目录跳过完整结果、原路径修复空文件和截断 MP4、没有重复副本")
     assert fingerprints == [digest(p) for p in examples]
     assert not list(src.rglob(".ev4-*"))
     print("通过  按各源文件目录保存、递归和多路径、默认同名保护、显式指定输出目录")
@@ -224,25 +236,81 @@ def check(tmp):
     old.write_bytes(fixture(wmv))
     command("--original", old)
     assert old.with_suffix(".wmv").read_bytes() == wmv
+    assert "已跳过 1 个" in command("--original", old)
+    assert not (tmp / "旧格式 (2).wmv").exists()
     command(old)
     verify_mp4(old.with_suffix(".mp4"))
     command("-o", out, "--original", old)
     assert (out / "旧格式.wmv").read_bytes() == wmv
     existing = out / "旧格式.mp4"
-    existing.write_bytes(b"keep")
-    command("--output", out, old)
+    existing.write_bytes(b"invalid mp4")
+    assert "重新转换 1 个" in command("--output", out, old)
+    verify_mp4(existing)
+    assert not (out / "旧格式 (2).mp4").exists()
+    # Simulate legacy output without an extended attribute by copying just the bytes.
+    legacy = old.with_suffix(".mp4")
+    legacy.unlink()
+    legacy.write_bytes(existing.read_bytes())
+    same = legacy.stat()
+    assert "已跳过 1 个" in command(old)
+    assert legacy.stat().st_ino == same.st_ino and legacy.stat().st_mtime_ns == same.st_mtime_ns
+    existing.write_bytes(existing.read_bytes()[:existing.stat().st_size//2])
+    assert "重新转换 1 个" in command("--output", out, old)
+    verify_mp4(existing)
+    print("通过  无标记的旧版转码结果完整性检查、可读文件头但媒体数据截断时重转")
+    # Even with a readable header, a truncated MP4 extracted from an EV4 isn't a success.
+    corrupt = tmp / "坏音视频.ev4"
+    corrupt.write_bytes(fixture(existing.read_bytes()[:existing.stat().st_size//2]))
+    corrupt_before = digest(corrupt)
+    corrupt.with_suffix(".mp4").write_bytes(b"broken")
+    command("--trash", corrupt, status=1)
+    assert digest(corrupt) == corrupt_before and corrupt.with_suffix(".mp4").read_bytes() == b"broken"
+    print("通过  重新转换时解码失败，保留 EV4 和原路径，不发布坏结果")
+
+    different = tmp / "不同音轨"
+    different.mkdir()
+    alternate = different / "旧格式.mp4"
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-i", existing, "-f", "lavfi", "-i",
+                    "sine=f=1000:r=44100", "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+                    "-c:a", "aac", "-shortest", alternate], check=True)
+    other_digest = digest(alternate)
+    assert "新转换 1 个" in command("-o", different, old)
+    assert digest(alternate) == other_digest
+    verify_mp4(different / "旧格式 (2).mp4")
+    print("通过  画面相同、音轨不同的同名视频单独保留")
+    # An unrelated, playable file has the same name, dimensions, duration and streams.
+    unrelated = tmp / "其他.mp4"
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180:r=15",
+                    "-f", "lavfi", "-i", "sine=f=440:r=44100", "-t", "1", "-c:v", "libx264", "-c:a", "aac", unrelated], check=True)
+    existing.write_bytes(unrelated.read_bytes())
+    command("-o", out, old)
+    assert existing.read_bytes() == unrelated.read_bytes()
     verify_mp4(out / "旧格式 (2).mp4")
-    assert existing.read_bytes() == b"keep"
+    assert "已跳过 1 个" in command("-o", out, old)
+    assert not (out / "旧格式 (3).mp4").exists()
     print("通过  WMV 保留原格式、转码、逐帧解码、同名保护")
 
     broken = tmp / "损坏.ev4"
     broken.write_bytes(b"EV4")
     command("-o", out, broken, old, status=1)
-    verify_mp4(out / "旧格式 (3).mp4")
+    assert not (out / "旧格式 (3).mp4").exists()
     assert not (out / "损坏.mp4").exists()
     for invalid in [bytes(5000), b"abc"*2048, fixture(b"no media here"), fixture(original, 9)]:
         broken.write_bytes(invalid)
         command("-o", out, broken, status=1)
+    failed = tmp / "重试失败.ev4"
+    failed.write_bytes(fixture(b"not a video"))
+    failed.with_suffix(".mp4").write_bytes(b"partial")
+    bad_digest = digest(failed)
+    command("--trash", failed, status=1)
+    assert digest(failed) == bad_digest and failed.with_suffix(".mp4").read_bytes() == b"partial"
+    symlink_source = tmp / "软链接.ev4"
+    symlink_source.write_bytes(fixture(original))
+    symlink = symlink_source.with_suffix(".mp4")
+    symlink.symlink_to(failed.with_suffix(".mp4"))
+    command(symlink_source)
+    assert symlink.is_symlink() and symlink.read_bytes() == b"partial"
+    assert (tmp / "软链接 (2).mp4").read_bytes() == original
     command("-o", out, tmp / "不存在.ev4", status=1)
     command("-o", status=2)
     command("--unknown", status=2)
